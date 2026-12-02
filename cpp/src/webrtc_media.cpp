@@ -24,10 +24,7 @@ constexpr bool kBenchExperimentsCompiled = MINE_TELEOP_BENCH_EXPERIMENTS != 0;
 #include "mine_teleop/gstreamer_media.hpp"
 #include "mine_teleop/detail/gstreamer_freshness.hpp"
 #include "mine_teleop/detail/gstreamer_webrtc_recovery.hpp"
-#include "mine_teleop/detail/recording_pipeline.hpp"
-#include "mine_teleop/recording.hpp"
 #include "mine_teleop/server.hpp"
-#include "mine_teleop/upload.hpp"
 #include "mine_teleop/video.hpp"
 
 #include <gst/app/gstappsrc.h>
@@ -688,9 +685,6 @@ struct VehicleMediaRuntime::Impl {
     GstElement* appsrc{nullptr};
     GstElement* encoder{nullptr};
     GstElement* send_queue{nullptr};
-    GstElement* record_tap{nullptr};
-    std::unique_ptr<detail::RecordingTap> recording_tap;
-    std::size_t recording_index{std::numeric_limits<std::size_t>::max()};
     std::unique_ptr<detail::EncodedSendFreshness> send_freshness;
     std::thread thread;
     std::atomic<std::uint64_t> captured{0};
@@ -739,7 +733,6 @@ struct VehicleMediaRuntime::Impl {
       std::string signaling_url,
       std::string device_token,
       int next_frame_timeout_ms,
-      std::filesystem::path next_recording_root,
       std::optional<std::string> next_forced_codec,
       int next_simulate_primary_failure_after_frames,
       std::string connection_id,
@@ -759,12 +752,9 @@ struct VehicleMediaRuntime::Impl {
                 ? std::move(next_control_recovery_latch)
                 : std::make_shared<SessionControlRecoveryLatch>()),
         frame_timeout_ms(next_frame_timeout_ms),
-        recording_root(std::move(next_recording_root)),
         forced_codec(std::move(next_forced_codec)),
         simulate_primary_failure_after_frames(next_simulate_primary_failure_after_frames) {
     validate_mock_control_diagnostic(config);
-    if (config.runtime.mock_control_diagnostic && !recording_root.empty())
-      throw std::invalid_argument("mock control diagnostic cannot record video");
     if (frame_timeout_ms <= 0) throw std::invalid_argument("frame timeout must be positive");
     if (simulate_primary_failure_after_frames < 0) {
       throw std::invalid_argument("simulated primary failure frame count must be non-negative");
@@ -3353,7 +3343,6 @@ struct VehicleMediaRuntime::Impl {
         const auto last_encoded = lane->last_encoded_steady_ms.load();
         const auto last_mock_rtp = lane->mock_last_rtp_output_steady_ms.load();
         critical_lanes.push_back({{"camera_id", lane->camera.id}, {"device", lane->camera.device},
-            {"recording", recording_status_for(*lane)},
           {"captured_frames", lane->captured.load()}, {"encoded_frames", lane->encoded.load()},
             {"last_capture_age_ms", last_capture > 0 ? Json(std::max<std::int64_t>(0, sampled_at_monotonic_ms - last_capture)) : Json(nullptr)},
             {"last_encoded_age_ms", last_encoded > 0 ? Json(std::max<std::int64_t>(0, sampled_at_monotonic_ms - last_encoded)) : Json(nullptr)},
@@ -3958,8 +3947,7 @@ struct VehicleMediaRuntime::Impl {
           << "! " << encoder->pipeline_stage(settings, "encoder_" + id) << ' '
           << "! " << parser << " config-interval=-1 "
           << "! " << elementary_caps << ",stream-format=byte-stream,alignment=au "
-          << "! tee name=encoded_" << id << ' '
-          << "encoded_" << id << ". ! " << build_encoded_frame_queue("send_queue_" + id, 2)
+          << "! " << build_encoded_frame_queue("send_queue_" + id, 2)
           << "! " << payloader << " name=pay_" << id << " config-interval=-1 pt=" << payload_type
           << " ssrc=" << ssrc_base + payload_type << ' '
           << "! application/x-rtp,media=video,encoding-name=" << encoding_name << ",payload=" << payload_type
@@ -3968,11 +3956,6 @@ struct VehicleMediaRuntime::Impl {
                   ? ",profile-id=(string)1,tier-flag=(string)0,tx-mode=(string)SRST"
                   : ",packetization-mode=(string)1")
           << " ! webrtc. ";
-      if (!recording_root.empty() && !lane->camera.record_profile.empty()) {
-        pipeline_text
-            << "encoded_" << id << ". ! "
-            << "appsink name=record_tap_" << id << " emit-signals=true max-buffers=1 drop=false sync=false async=false enable-last-sample=false ";
-      }
       ++payload_type;
     }
     return pipeline_text.str();
@@ -4070,52 +4053,6 @@ struct VehicleMediaRuntime::Impl {
     return !stop_requested;
   }
 
-  Json recording_status_for(const Lane& lane) const {
-    const bool configured = !recording_root.empty() && !lane.camera.record_profile.empty();
-    if (configured && isolated_recording && lane.recording_index != std::numeric_limits<std::size_t>::max())
-      return isolated_recording->lane_status(lane.recording_index);
-    if (configured && lane.recording_index < recording_final_status.size()) return recording_final_status[lane.recording_index];
-    return {{"schema_version", 1}, {"configured_enabled", configured}, {"active", false},
-      {"state", configured ? "failed" : "disabled"}, {"incomplete", configured}, {"recording_attempt_id", recording_attempt_id},
-      {"issue_code", configured ? "recording_start_failed" : ""},
-      {"next_action", configured ? "Recording is incomplete; inspect recorder/storage. Live video continues." : "Recording is disabled."},
-      {"summary_persisted", false}, {"final_eos_received", false}, {"cleanup_pending", false}, {"status_revision", configured ? 1 : 0},
-      {"error", recording_setup_error}};
-  }
-
-  void prepare_recording(const EncoderCandidate& candidate) {
-    recording_final_status.clear(); recording_setup_error.clear();
-    if (recording_current_session != signaling.session_id()) {
-      recording_current_session = signaling.session_id(); recording_session_incomplete = false;
-    }
-    try {
-    RecordingSessionSettings settings;
-    settings.vehicle_id = config.vehicle_id; settings.session_id = signaling.session_id(); settings.root = recording_root;
-    settings.attempt_id = random_token(12); recording_attempt_id = settings.attempt_id;
-    settings.incomplete_before = recording_session_incomplete;
-    Json expected = Json::array();
-    for (const auto& lane : lanes) {
-      if (recording_root.empty() || lane->camera.record_profile.empty()) continue;
-      const auto& profile = config.record_profile(lane->camera.record_profile);
-      lane->recording_index = settings.lanes.size();
-      settings.lanes.push_back({lane->camera.id, (config.runtime.mock_control_diagnostic ? std::string("none") : to_string(candidate.codec)), (config.runtime.mock_control_diagnostic ? std::string("none") : to_string(candidate.backend)), lane->profile.fps, profile.segment_seconds});
-      expected.push_back(lane->camera.id);
-    }
-    if (settings.lanes.empty()) return;
-    emit_diagnostic("vehicle_recording_attempt_started", "recording_attempt_requested", "recording_start", "",
-      "Recording startup is independent of live video; completion requires recorder evidence.", true,
-      {{"recording_attempt_id", recording_attempt_id}, {"reported_at_utc_ms", signaling.now_ms()},
-       {"configured_enabled", true}, {"summary_persisted", false}, {"recording_expected_cameras", expected}});
-    isolated_recording = std::make_unique<IsolatedRecordingSession>(std::move(settings));
-    }
-    catch (const std::exception& error) {
-      recording_setup_error = error.what(); recording_session_incomplete = true;
-      emit_diagnostic("vehicle_recording_failed", "recording_start_failed", "recording_start", error.what(),
-        "Recording is incomplete. Inspect recorder resources; live video continues.", false,
-        {{"recording_attempt_id", recording_attempt_id}, {"reported_at_utc_ms", signaling.now_ms()}, {"active", false}, {"incomplete", true}, {"summary_persisted", false}});
-    }
-  }
-
   bool start_pipeline(const EncoderCandidate& candidate, int capture_interval_ms) {
     active_candidate = candidate;
     {
@@ -4145,7 +4082,6 @@ struct VehicleMediaRuntime::Impl {
           false);
       return false;
     }
-    prepare_recording(candidate);
     GError* parse_error = nullptr;
     const auto description = build_pipeline(encoder_choice.get());
     pipeline = parse_initialized_gstreamer_pipeline(description.c_str(), &parse_error);
@@ -4237,11 +4173,6 @@ struct VehicleMediaRuntime::Impl {
       lane->appsrc = gst_bin_get_by_name(GST_BIN(pipeline), ("source_" + id).c_str());
       lane->encoder = gst_bin_get_by_name(GST_BIN(pipeline), ("encoder_" + id).c_str());
       lane->send_queue = gst_bin_get_by_name(GST_BIN(pipeline), ("send_queue_" + id).c_str());
-      lane->record_tap = gst_bin_get_by_name(GST_BIN(pipeline), ("record_tap_" + id).c_str());
-      if (lane->record_tap != nullptr) {
-        lane->recording_tap = std::make_unique<detail::RecordingTap>(
-            lane->record_tap, isolated_recording.get(), lane->recording_index);
-      }
       auto* payloader = gst_bin_get_by_name(GST_BIN(pipeline), ("pay_" + id).c_str());
       auto* rtp_src_pad = payloader == nullptr ? nullptr : gst_element_get_static_pad(payloader, "src");
       if (payloader != nullptr) gst_object_unref(payloader);
@@ -4649,18 +4580,18 @@ struct VehicleMediaRuntime::Impl {
       if (lane->thread.joinable()) lane->thread.join();
       lane->source.reset();
     }
-    if (isolated_recording && (pipeline == nullptr || std::any_of(lanes.begin(), lanes.end(), [](const auto& lane) {
-          return lane->recording_index != std::numeric_limits<std::size_t>::max() &&
-              (lane->record_tap == nullptr || !lane->recording_tap);
-        }))) isolated_recording->abort("recording_parent_eos_missing");
     if (pipeline != nullptr) {
-      std::vector<GstElement*> sources;
-      std::vector<detail::RecordingTap*> taps;
       for (const auto& lane : lanes) {
-        if (lane->appsrc != nullptr) sources.push_back(lane->appsrc);
-        if (lane->recording_tap) taps.push_back(lane->recording_tap.get());
+        if (lane->appsrc != nullptr) gst_app_src_end_of_stream(GST_APP_SRC(lane->appsrc));
       }
-      detail::stop_recording_pipeline(pipeline, sources, taps, isolated_recording.get());
+      if (GstBus* bus = gst_element_get_bus(pipeline)) {
+        if (GstMessage* message = gst_bus_timed_pop_filtered(
+                bus, 200 * GST_MSECOND, static_cast<GstMessageType>(GST_MESSAGE_EOS | GST_MESSAGE_ERROR))) {
+          gst_message_unref(message);
+        }
+        gst_object_unref(bus);
+      }
+      gst_element_set_state(pipeline, GST_STATE_NULL);
     }
     for (const auto& lane : lanes) {
       if (lane->appsrc != nullptr) {
@@ -4675,10 +4606,6 @@ struct VehicleMediaRuntime::Impl {
         gst_object_unref(lane->send_queue);
         lane->send_queue = nullptr;
       }
-      if (lane->record_tap != nullptr) {
-        lane->recording_tap.reset();
-        gst_object_unref(lane->record_tap); lane->record_tap = nullptr;
-      }
     }
     if (ice_agent != nullptr) { g_object_unref(ice_agent); ice_agent = nullptr; }
     if (webrtc != nullptr) {
@@ -4688,19 +4615,6 @@ struct VehicleMediaRuntime::Impl {
     if (pipeline != nullptr) {
       gst_object_unref(pipeline);
       pipeline = nullptr;
-    }
-    if (isolated_recording) {
-      isolated_recording->finish();
-      for (const auto& lane : lanes) {
-        if (lane->recording_index == std::numeric_limits<std::size_t>::max()) continue;
-        const auto status = isolated_recording->lane_status(lane->recording_index);
-        if (status.value("incomplete", true) || status.value("state", "") != "finalized") recording_session_incomplete = true;
-        recording_final_status.push_back(status);
-      }
-      emit_diagnostic("vehicle_recording_attempt_finished", recording_session_incomplete ? "recording_incomplete" : "recording_attempt_finalized", "recording_finalize", "",
-        recording_session_incomplete ? "Recording is incomplete; preserve completed clips and inspect storage." : "This recording attempt finalized; earlier session coverage is not implied.", true,
-        {{"recording_attempt_id", recording_attempt_id}, {"reported_at_utc_ms", signaling.now_ms()}, {"incomplete", recording_session_incomplete}, {"recording", isolated_recording->session_status()}});
-      isolated_recording.reset();
     }
   }
 
@@ -5304,7 +5218,6 @@ struct VehicleMediaRuntime::Impl {
         if (signaling.now_ms() >= next_media_status_ms) {
           const Json status = {
               {"vehicle_id", config.vehicle_id}, {"session_id", signaling.session_id()}, {"reported_at_utc_ms", signaling.now_ms()},
-              {"recording_attempt_id", recording_attempt_id},
               {"mock_control_diagnostic", config.runtime.mock_control_diagnostic},
               {"adapter_type", config.vehicle_adapter.type},
               {"codec", (config.runtime.mock_control_diagnostic ? std::string("none") : to_string(candidate.codec))},
@@ -5400,9 +5313,6 @@ struct VehicleMediaRuntime::Impl {
           {"error", error},
       });
       stop_pipeline();
-      for (auto& row : final_lanes) {
-        for (const auto& lane : lanes) if (row.value("camera_id", "") == lane->camera.id) row["recording"] = recording_status_for(*lane);
-      }
       attempts.back()["lanes"] = final_lanes;
       if (passed) {
         successful = candidate;
@@ -5487,8 +5397,6 @@ struct VehicleMediaRuntime::Impl {
         {"video_assessed", !config.runtime.mock_control_diagnostic},
         {"mock_control_diagnostic", config.runtime.mock_control_diagnostic},
         {"control_inhibited", control_inhibited.load()},
-        {"recording_enabled", !recording_root.empty()},
-        {"recording_root", recording_root.string()},
         {"failover_count", failover_count},
         {"attempts", std::move(attempts)},
         {"errors", std::move(errors)},
@@ -5592,11 +5500,6 @@ struct VehicleMediaRuntime::Impl {
   std::shared_ptr<SessionControlRecoveryLatch> control_recovery_latch;
   mutable TimeSyncReadinessGate vehicle_time_sync_readiness_gate;
   int frame_timeout_ms;
-  std::filesystem::path recording_root;
-  std::unique_ptr<IsolatedRecordingSession> isolated_recording;
-  std::vector<Json> recording_final_status;
-  std::string recording_attempt_id, recording_current_session, recording_setup_error;
-  bool recording_session_incomplete{false};
   std::optional<std::string> forced_codec;
   int simulate_primary_failure_after_frames;
   std::unique_ptr<detail::IceRoutePolicy> ice_route_policy;
@@ -5744,7 +5647,6 @@ VehicleMediaRuntime::VehicleMediaRuntime(
     std::string signaling_url,
     std::string device_token,
     int frame_timeout_ms,
-    std::filesystem::path recording_root,
     std::optional<std::string> forced_codec,
     int simulate_primary_failure_after_frames,
     std::string connection_id,
@@ -5755,7 +5657,6 @@ VehicleMediaRuntime::VehicleMediaRuntime(
           std::move(signaling_url),
           std::move(device_token),
           frame_timeout_ms,
-          std::move(recording_root),
           std::move(forced_codec),
           simulate_primary_failure_after_frames,
           std::move(connection_id),

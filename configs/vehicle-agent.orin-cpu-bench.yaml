@@ -71,13 +71,5 @@ field_safety:
   time_sync_interval_ms: 30000
   time_sync_samples: 7
 
-recording:
-  enabled: false
-  root_dir: recordings
-
-upload:
-  enabled: false
-  backend: local_archive
-
 vehicle_adapter:
   type: mock

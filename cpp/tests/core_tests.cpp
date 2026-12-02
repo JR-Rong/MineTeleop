@@ -4,7 +4,6 @@
 #include "mine_teleop/http.hpp"
 #include "mine_teleop/media.hpp"
 #include "mine_teleop/server.hpp"
-#include "mine_teleop/upload.hpp"
 #include "mine_teleop/video.hpp"
 
 #include <gst/gst.h>
@@ -1504,8 +1503,7 @@ void test_ccg2_example_config_defines_two_explicit_capture_lanes() {
             camera.capture_fps == 30,
         "CCG2 example camera capture mode is not 1920x1080 at 30 FPS");
     expect(
-        camera.realtime_profile == "realtime_720p30" &&
-            camera.record_profile == "reuse_realtime",
+        camera.realtime_profile == "realtime_720p30",
         "CCG2 example camera profile bindings changed");
   }
 }
@@ -1861,7 +1859,6 @@ void test_bench_config_drives_unified_vehicle_runtime() {
   expect(config.runtime.control_log_commands, "bench runtime control logging is disabled");
   expect(config.runtime.teleop_poll_interval_ms == 50, "bench teleop poll interval changed");
   expect(config.runtime.media_frame_timeout_ms == 3000, "bench media frame timeout changed");
-  expect(config.recording.enabled, "bench recording is disabled");
   expect(
       config.cloud.device_token_file == std::filesystem::path("configs/device-token"),
       "relative device token file was not resolved from the config directory");
@@ -3152,7 +3149,7 @@ void test_mock_control_diagnostic_scope_and_safety() {
   auto config = mine_teleop::load_vehicle_config("configs/vehicle-agent.dev.yaml");
   config.vehicle_id = "test_bench_diagnostic";
   config.runtime.mock_control_diagnostic = true;
-  config.cameras.clear(); config.recording.enabled = false; config.upload.enabled = false;
+  config.cameras.clear();
   mine_teleop::validate_mock_control_diagnostic(config);
   auto valid_command = [&](std::uint64_t seq, int now) {
     auto value = command(seq, now); value.vehicle_id = config.vehicle_id;
@@ -3160,14 +3157,12 @@ void test_mock_control_diagnostic_scope_and_safety() {
     return value;
   };
   auto profile = session_profile_request(100, 0); profile.vehicle_id = config.vehicle_id;
-  for (int invalid = 0; invalid < 6; ++invalid) {
+  for (int invalid = 0; invalid < 4; ++invalid) {
     auto bad = config;
     if (invalid == 0) bad.vehicle_adapter.type = "can";
     if (invalid == 1) bad.vehicle_id = "real_vehicle";
     if (invalid == 2) bad.cameras.push_back(mine_teleop::CameraConfig{});
-    if (invalid == 3) bad.recording.enabled = true;
-    if (invalid == 4) bad.upload.enabled = true;
-    if (invalid == 5) bad.runtime.control_enabled = false;
+    if (invalid == 3) bad.runtime.control_enabled = false;
     expect_throws([&] { mine_teleop::create_vehicle_adapter(bad); }, "unsafe diagnostic config accepted");
   }
   // Verify the YAML path, including default-mode refusal of an empty camera list.
@@ -3175,7 +3170,6 @@ void test_mock_control_diagnostic_scope_and_safety() {
   const auto first = yaml.find("cameras:\n"), last = yaml.find("hardware:\n", first);
   yaml.replace(first, last-first, "cameras: []\n\n");
   replace_once(yaml, "id: vehicle-001", "id: test_bench_diagnostic");
-  replace_once(yaml, "upload:\n  enabled: true", "upload:\n  enabled: false");
   const auto path = write_temp_vehicle_config("mock-diagnostic", yaml);
   expect_throws([&] { mine_teleop::load_vehicle_config(path); }, "normal mode accepted no cameras");
   { std::ofstream out(path); out << yaml << "\nruntime:\n  mock_control_diagnostic: true\n"; }
@@ -5275,60 +5269,6 @@ void test_driver_console_page_keeps_waiting_state_during_background_intent_refre
       "driver console page does not expose the pending vehicle-media state");
 }
 
-void test_local_archive_uploader_is_atomic_and_resumable() {
-  const auto root = std::filesystem::path("/tmp") / ("mine-teleop-upload-test-" + mine_teleop::random_token(6));
-  const auto recordings = root / "recordings";
-  const auto archive = root / "archive";
-  const auto segment_dir = recordings / "vehicle-001" / "session-001" / "front";
-  std::filesystem::create_directories(segment_dir);
-  const auto video = segment_dir / "segment-001.mp4";
-  const auto metadata = segment_dir / "segment-001.json";
-  {
-    std::ofstream output(video, std::ios::binary);
-    output << "native-segment-payload";
-  }
-  {
-    std::ofstream output(metadata);
-    output << mine_teleop::Json({
-        {"vehicle_id", "vehicle-001"},
-        {"session_id", "session-001"},
-        {"camera_id", "front"},
-        {"segment_id", "segment-001"},
-        {"upload_state", "pending"},
-    }).dump();
-  }
-  mine_teleop::LocalArchiveUploader uploader(recordings, archive);
-  const auto result = uploader.process_once();
-  expect(result.action == "uploaded", "pending segment was not archived");
-  expect(std::filesystem::is_regular_file(archive / result.object_path), "archived video is missing");
-  expect(mine_teleop::sha256_file(video) == mine_teleop::sha256_file(archive / result.object_path), "archive hash mismatch");
-  expect(uploader.process_once().action == "idle", "uploaded segment was processed twice");
-  std::filesystem::remove_all(root);
-}
-
-void test_uploader_requires_closed_fragment_and_defers_digest() {
-  const auto root = std::filesystem::temp_directory_path() / ("mine_teleop_closed_upload_" + mine_teleop::random_token(6));
-  const auto recordings = root / "recordings", archive = root / "archive";
-  std::filesystem::create_directories(recordings);
-  auto write = [&](const std::string& name, const mine_teleop::Json& value) { std::ofstream out(recordings / name); out << value.dump(); };
-  // An open file and summary sort before the good sidecar. Neither becomes a
-  // pending segment or blocks the independent complete-segment queue.
-  { std::ofstream out(recordings / "00-open.mp4"); out << "unfinalized"; }
-  write("00-open.json", {{"schema_version",1},{"kind","recording_segment"},{"upload_state","pending"},{"finalized",false},{"incomplete",true},{"recording_status","open"}});
-  write("01-summary.json", {{"schema_version",1},{"kind","recording_session_summary"}});
-  { std::ofstream out(recordings / "02-closed.mp4"); out << "actual closed fixture content"; }
-  write("02-closed.json", {{"schema_version",1},{"kind","recording_segment"},{"upload_state","pending"},{"finalized",true},{"incomplete",false},{"recording_status","complete"},{"hash_state","pending"},{"segment_id","closed"}});
-  mine_teleop::LocalArchiveUploader uploader(recordings, archive);
-  expect(uploader.backlog()["pending_segments"] == 1, "open/new-summary metadata counted as pending video");
-  const auto result = uploader.process_once();
-  expect(result.action == "uploaded" && result.segment_id == "closed", "incomplete metadata blocks closed segment");
-  expect(!std::filesystem::exists(archive / "00-open.mp4") && !std::filesystem::exists(archive / "01-summary.json"), "incomplete/summary archived as complete video");
-  std::ifstream input(archive / "02-closed.json"); mine_teleop::Json value; input >> value;
-  expect(value["hash_state"] == "verified" && value["video_sha256"] == mine_teleop::sha256_file(recordings / "02-closed.mp4"), "independent archive failed to fill actual deferred digest");
-  expect(uploader.process_once().action == "idle" && uploader.backlog()["pending_segments"] == 0, "unfinished metadata defaulted to pending after archive");
-  std::filesystem::remove_all(root);
-}
-
 }  // namespace
 
 int main() {
@@ -5433,8 +5373,6 @@ int main() {
       {"native_driver_to_vehicle_signaling_control_payload", test_native_driver_to_vehicle_signaling_control_payload},
       {"driver_console_page_keeps_waiting_state_during_background_intent_refresh", test_driver_console_page_keeps_waiting_state_during_background_intent_refresh},
       {"driver_login_lists_only_authorized_vehicles", test_driver_login_lists_only_authorized_vehicles},
-      {"local_archive_uploader_is_atomic_and_resumable", test_local_archive_uploader_is_atomic_and_resumable},
-      {"uploader_requires_closed_fragment_and_defers_digest", test_uploader_requires_closed_fragment_and_defers_digest},
   };
   int failures = 0;
   for (const auto& [name, test] : tests) {

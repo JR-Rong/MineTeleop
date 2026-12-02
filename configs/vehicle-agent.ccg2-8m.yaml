@@ -50,16 +50,6 @@ media:
       height: 720
       fps: 30
       bitrate_kbps: 2500
-  record_profiles:
-    reuse_realtime:
-      codec: h264
-      encoder: reuse_realtime
-      width: source
-      height: source
-      fps: source
-      bitrate_kbps: 2500
-      segment_seconds: 2
-
 cameras:
   - id: ccg2_channel_0
     enabled: true
@@ -72,7 +62,6 @@ cameras:
     capture_height: 1080
     capture_fps: 30
     realtime_profile: realtime_720p30
-    record_profile: reuse_realtime
   - id: ccg2_channel_1
     enabled: true
     critical_for_control: false
@@ -84,7 +73,6 @@ cameras:
     capture_height: 1080
     capture_fps: 30
     realtime_profile: realtime_720p30
-    record_profile: reuse_realtime
 
 hardware:
   can:
@@ -115,17 +103,6 @@ field_safety:
   max_time_sync_uncertainty_ms: 100
   time_sync_interval_ms: 30000
   time_sync_samples: 7
-
-recording:
-  enabled: true
-  root_dir: recordings
-  min_free_gb: 1
-  delete_uploaded_when_below_free_gb: 0.5
-  delete_unuploaded_when_below_free_gb: false
-
-upload:
-  enabled: false
-  backend: local_archive
 
 vehicle_adapter:
   type: mock

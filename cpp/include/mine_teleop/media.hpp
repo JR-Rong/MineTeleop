@@ -285,7 +285,6 @@ class VehicleMediaRuntime {
       std::string signaling_url,
       std::string device_token,
       int frame_timeout_ms = 3000,
-      std::filesystem::path recording_root = {},
       std::optional<std::string> forced_codec = std::nullopt,
       int simulate_primary_failure_after_frames = 0,
       std::string connection_id = {},

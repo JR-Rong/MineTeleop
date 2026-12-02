@@ -315,13 +315,6 @@ if(MINE_TELEOP_BUILD_BENCH_PROBES AND (NOT WIN32 OR MINE_TELEOP_BUILD_WINDOWS_NA
   endif()
 endif()
 
-if(UNIX)
-  add_library(mine_teleop_recording_transport cpp/src/recording.cpp)
-  target_include_directories(mine_teleop_recording_transport PUBLIC cpp/include)
-  target_link_libraries(mine_teleop_recording_transport PUBLIC nlohmann_json::nlohmann_json Threads::Threads)
-  mine_teleop_enable_warnings(mine_teleop_recording_transport)
-endif()
-
 if(MINE_TELEOP_BUILD_VEHICLE_RUNTIME)
   if(WIN32)
     message(FATAL_ERROR "The vehicle media runtime is Linux-only; configure with -DMINE_TELEOP_BUILD_VEHICLE_RUNTIME=OFF")
@@ -339,9 +332,6 @@ if(MINE_TELEOP_BUILD_VEHICLE_RUNTIME)
 
   add_library(mine_teleop_vehicle_runtime
     cpp/src/media.cpp
-    cpp/src/recording_gstreamer.cpp
-    cpp/src/recording_worker.cpp
-    cpp/src/upload.cpp
     cpp/src/video.cpp
     cpp/src/webrtc_media.cpp
   )
@@ -356,7 +346,6 @@ if(MINE_TELEOP_BUILD_VEHICLE_RUNTIME)
   target_link_libraries(mine_teleop_vehicle_runtime
     PUBLIC
       mine_teleop_runtime
-      mine_teleop_recording_transport
       JPEG::JPEG
       PkgConfig::GSTREAMER
   )
@@ -371,11 +360,6 @@ if(MINE_TELEOP_BUILD_VEHICLE_RUNTIME)
     target_link_libraries(mine-teleop-video-loss-recovery-probe PRIVATE mine_teleop_vehicle_runtime PkgConfig::GSTREAMER_RTP)
     mine_teleop_enable_warnings(mine-teleop-video-loss-recovery-probe)
   endif()
-
-  add_executable(mine-teleop-recorder cpp/apps/mine_teleop_recorder.cpp)
-  target_link_libraries(mine-teleop-recorder PRIVATE mine_teleop_vehicle_runtime)
-  mine_teleop_enable_warnings(mine-teleop-recorder)
-  set_target_properties(mine-teleop-recorder PROPERTIES BUILD_RPATH "$ORIGIN/../lib" INSTALL_RPATH "$ORIGIN/../lib")
 
   add_executable(mine-teleop cpp/apps/mine_teleop.cpp)
   target_link_libraries(mine-teleop PRIVATE mine_teleop_vehicle_runtime)
@@ -434,7 +418,7 @@ if(MINE_TELEOP_BUILD_VEHICLE_RUNTIME)
     endif()
   endif()
 
-  install(TARGETS mine-teleop mine-teleop-recorder mine-teleop-run mine_teleop_vehicle_runtime mine_teleop_recording_transport
+  install(TARGETS mine-teleop mine-teleop-run mine_teleop_vehicle_runtime
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
@@ -708,11 +692,6 @@ if(MINE_TELEOP_BUILD_TESTS OR MINE_TELEOP_BUILD_PORTABLE_CONTROL_TESTS)
     target_link_libraries(mine-teleop-bench-containment-tests PRIVATE nlohmann_json::nlohmann_json)
     mine_teleop_enable_warnings(mine-teleop-bench-containment-tests)
     add_test(NAME mine-teleop-bench-containment-tests COMMAND mine-teleop-bench-containment-tests)
-    add_executable(mine-teleop-recording-transport-tests cpp/tests/recording_transport_tests.cpp)
-    target_link_libraries(mine-teleop-recording-transport-tests PRIVATE mine_teleop_recording_transport)
-    mine_teleop_enable_warnings(mine-teleop-recording-transport-tests)
-    add_test(NAME mine-teleop-recording-transport-tests COMMAND mine-teleop-recording-transport-tests)
-    set_tests_properties(mine-teleop-recording-transport-tests PROPERTIES TIMEOUT 45)
   endif()
   foreach(suite IN ITEMS clock-fault native-control-ack control-recovery)
     string(REPLACE "-" "_" source_name "${suite}")
@@ -865,17 +844,6 @@ if(MINE_TELEOP_BUILD_TESTS)
     add_test(NAME mine-teleop-control-console-entry-tests
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/cpp/tests/control_console_entry.test.py $<TARGET_FILE:mine-teleop>)
     set_tests_properties(mine-teleop-control-console-entry-tests PROPERTIES TIMEOUT 30)
-    add_executable(mine-teleop-recording-upload-tests cpp/tests/recording_upload_tests.cpp)
-    target_link_libraries(mine-teleop-recording-upload-tests PRIVATE mine_teleop_vehicle_runtime)
-    mine_teleop_enable_warnings(mine-teleop-recording-upload-tests)
-    add_test(NAME mine-teleop-recording-upload-tests COMMAND mine-teleop-recording-upload-tests)
-    add_executable(mine-teleop-recording-gstreamer-tests cpp/tests/recording_gstreamer_tests.cpp)
-    target_link_libraries(mine-teleop-recording-gstreamer-tests PRIVATE mine_teleop_vehicle_runtime)
-    mine_teleop_enable_warnings(mine-teleop-recording-gstreamer-tests)
-    add_test(NAME mine-teleop-recording-gstreamer-tests COMMAND mine-teleop-recording-gstreamer-tests)
-    set_tests_properties(mine-teleop-recording-gstreamer-tests PROPERTIES TIMEOUT 120)
-    add_test(NAME mine-teleop-recorder-help COMMAND mine-teleop-recorder --help)
-    set_tests_properties(mine-teleop-recorder-help PROPERTIES PASS_REGULAR_EXPRESSION "mine-teleop-recorder")
     add_executable(mine-teleop-media-freshness-gstreamer-tests cpp/tests/media_freshness_gstreamer_tests.cpp)
     target_link_libraries(mine-teleop-media-freshness-gstreamer-tests PRIVATE mine_teleop_vehicle_runtime)
     target_link_libraries(mine-teleop-media-freshness-gstreamer-tests PRIVATE mine_teleop_bench)

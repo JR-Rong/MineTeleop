@@ -15,8 +15,6 @@ cases = [
     (safe.replace('commissioning_mode: bench', 'commissioning_mode: field'), False),
     (safe.replace('max_speed_kph: 0', 'max_speed_kph: 1'), False),
     (safe.replace('media_enabled: true', 'media_enabled: false'), False),
-    (safe.replace('recording:\n  enabled: false', 'recording:\n  enabled: true'), False),
-    (safe.replace('upload:\n  enabled: false', 'upload:\n  enabled: true'), False),
 ]
 with tempfile.TemporaryDirectory(prefix='native-viewer-guard-') as directory:
     path = pathlib.Path(directory) / 'bench.yaml'

@@ -520,25 +520,6 @@ struct CameraConfig {
   int capture_height{720};
   int capture_fps{30};
   std::string realtime_profile;
-  std::string record_profile;
-};
-
-struct RecordingConfig {
-  bool enabled{false};
-  std::filesystem::path root_dir{".local/recordings"};
-  double min_free_gb{5.0};
-  double delete_uploaded_when_below_free_gb{2.0};
-  bool delete_unuploaded_when_below_free_gb{false};
-};
-
-struct UploadConfig {
-  bool enabled{false};
-  std::string backend{"local_archive"};
-  double max_bandwidth_mbps{5.0};
-  int trigger_segments{20};
-  bool trigger_network_idle{true};
-  int retry_initial_seconds{10};
-  int retry_max_seconds{600};
 };
 
 struct VehicleAdapterConfig {
@@ -594,16 +575,12 @@ struct VehicleConfig {
   VehicleRuntimeConfig runtime;
   ControlConfig control;
   std::vector<MediaProfile> realtime_profiles;
-  std::vector<MediaProfile> record_profiles;
   std::vector<CameraConfig> cameras;
-  RecordingConfig recording;
-  UploadConfig upload;
   VehicleAdapterConfig vehicle_adapter;
   HardwareConfig hardware;
   FieldSafetyConfig field_safety;
 
   [[nodiscard]] const MediaProfile& realtime_profile(std::string_view name) const;
-  [[nodiscard]] const MediaProfile& record_profile(std::string_view name) const;
   [[nodiscard]] std::vector<CameraConfig> enabled_cameras() const;
   [[nodiscard]] Json redacted_summary() const;
 };

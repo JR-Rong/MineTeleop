@@ -1872,7 +1872,7 @@ test('mock diagnostic requires fresh matching session status and never reports h
     controlProfileState:{effectiveProfile:null},vehicleHardLimits:{},recordCriticalVideoHealth:health=>health,
     cameraView:{criticalHealth:()=>({ready:false,sample_healthy:false})}});
   const begin=controlPageSource.indexOf('function mockControlDiagnosticReady(){');
-  const end=controlPageSource.indexOf('function renderRecordingStatus(){',begin);
+  const end=controlPageSource.indexOf('function driverTimeSyncReady(){',begin);
   vm.runInContext(controlPageSource.slice(begin,end),context);
   assert.equal(context.mockControlDiagnosticReady(),true);
   assert.equal(context.driverVideoBlocksControl(),false);
@@ -2252,14 +2252,7 @@ test('shipped logout of an unclaimed session allows only its recorded creator pa
   }
 });
 
-function recordingLane(overrides={}) {
-  return {schema_version:1,configured_enabled:true,active:true,state:'recording',incomplete:false,
-    issue_code:'',next_action:'',recording_attempt_id:'recording-attempt',status_revision:2,
-    accepted_access_units:12,worker_input_access_units:12,finalized_segments:0,unfinished_segments:1,
-    final_eos_received:false,cleanup_pending:false,summary_persisted:true,summary_revision:2,reported_at_utc_ms:100166,...overrides};
-}
-
-async function recordingMonitorFixture() {
+async function monitorFixture() {
   const fixture=intentPageFixture(['ArrowUp']);await fixture.advanceTo(0);
   const camera=useProductionCameraView(fixture);useProductionIntentEnvelope(fixture);
   for(const now of [100,133,166]){await fixture.advanceTo(now);camera.video.frames++;fixture.context.driverCriticalVideoHealth()}
@@ -2272,136 +2265,44 @@ async function recordingMonitorFixture() {
   const document={createElement:()=>new Element(),getElementById:id=>{if(!metrics.has(id))metrics.set(id,new Element());return metrics.get(id)}};
   class Clock extends Date {static now(){return 100000+context.performance.now()}}
   Object.assign(context,{mockControlDiagnosticReady:()=>false,document,Date:Clock,authenticated:true,mediaStatus:{lanes:[]},mediaStatusReceivedAt:null,
-    recordingMonitorState:{scopeKey:'',incomplete:false},latestMetrics:{codec:'h264',backend:'software',streams:[{camera_id:'front',fps:30,bitrate_kbps:2000,packet_loss_percent:0,estimated_end_to_end_latency_ms:100}]},
+    latestMetrics:{codec:'h264',backend:'software',streams:[{camera_id:'front',fps:30,bitrate_kbps:2000,packet_loss_percent:0,estimated_end_to_end_latency_ms:100}]},
     monitorPanel:new Element(),alertsPanel:new Element(),streamMetrics:new Element(),vehicleSelect:{value:'vehicle'},lastAlertKey:'',
     renderEstopRequest(){},renderControlRecovery:()=>({visible:false}),renderVcuHandshake(){},renderCanFeedback(){},renderControlState(){},
-    hasTurnServer:()=>false,formatMetric:(value,digits,suffix)=>value==null?'未知':Number(value).toFixed(digits)+(suffix||''),
-    updateVcuHandshakeState(){throw Error('recording-only status changed the VCU gate')}});
+    hasTurnServer:()=>false,formatMetric:(value,digits,suffix)=>value==null?'未知':Number(value).toFixed(digits)+(suffix||'')});
   Object.assign(context.latestRuntimeStatus,{vehicle_id:'vehicle',connected:true,session_id:'test-session',
     authorized_vehicles:[{vehicle_id:'vehicle',online:true}],time_sync:{synchronized:true,uncertainty_ms:1,offset_ms:0}});
   context.consoleConfig.max_time_sync_uncertainty_ms=25;
   const render=controlPageSource.split('\n').find(line=>line.startsWith('function renderMonitoring('));assert(render);
   const metric=controlPageSource.split('\n').find(line=>line.startsWith('function setMetric('));assert(metric);
-  const a=controlPageSource.indexOf('function renderRecordingStatus('),b=controlPageSource.indexOf('function driverTimeSyncReady(',a);
-  const apply=controlPageSource.match(/^function applyMediaStatus\(payload\)\{[\s\S]*?^\}/m);assert(a>=0&&b>a&&apply);
-  vm.runInContext(metric+'\n'+controlPageSource.slice(a,b)+'\n'+render+'\n'+apply[0],context);
-  const publish=(recording,extra={})=>context.applyMediaStatus({vehicle_id:'vehicle',session_id:'test-session',reported_at_utc_ms:Clock.now(),
-    control_issue_code:'',lanes:[{camera_id:'front',critical_for_control:true,recording}],...extra});
+  const apply=controlPageSource.match(/^function applyMediaStatus\(payload\)\{[\s\S]*?^\}/m);assert(apply);
+  vm.runInContext(metric+'\n'+render+'\n'+apply[0],context);
+  const publish=(extra={})=>context.applyMediaStatus({vehicle_id:'vehicle',session_id:'test-session',reported_at_utc_ms:Clock.now(),
+    control_issue_code:'',lanes:[{camera_id:'front',critical_for_control:true}],...extra});
   return {fixture,context,metrics,publish,camera};
 }
 
 test('actual shipped monitor accepts zero-camera mock status without changing control gates',async()=>{
-  const {fixture,context,metrics,publish}=await recordingMonitorFixture();
+  const {fixture,context,publish}=await monitorFixture();
   context.mockControlDiagnosticReady=()=>true;
   context.latestMetrics={streams:[]};
   const profile=JSON.stringify(context.controlProfileState);
   const authority=context.controlAuthorityLost;
   const health=JSON.stringify(context.driverCriticalVideoHealth());
-  assert.doesNotThrow(()=>publish(undefined,{lanes:[]}));
-  assert.match(metrics.get('metric-recording').textContent,/Mock 控制诊断.*视频未测试/);
-  assert.equal(context.renderRecordingStatus().assessed,false);
-  assert.deepEqual(Array.from(context.renderRecordingStatus().alerts),[]);
+  assert.doesNotThrow(()=>publish({lanes:[]}));
   assert.equal(JSON.stringify(context.driverCriticalVideoHealth()),health);
   assert.equal(JSON.stringify(context.controlProfileState),profile);
   assert.equal(context.controlAuthorityLost,authority);
   assert.equal(fixture.requests.length,0);
-  // Leaving mock scope restores the ordinary recording-evidence requirement.
-  context.mockControlDiagnosticReady=()=>false;
-  publish(undefined);
-  assert.match(metrics.get('metric-recording').textContent,/未确认/);
 });
 
-test('actual shipped monitor reports recording failures and next action without changing held input or video readiness',async()=>{
-  const {fixture,context,metrics,publish}=await recordingMonitorFixture();
-  const input=JSON.stringify(context.currentControl()),profile=JSON.stringify(context.controlProfileState);
-  const intent=JSON.stringify(context.nativeIntentEnvelope(context.currentControl()));assert.equal(context.driverCriticalVideoHealth().ready,true);
-  publish(recordingLane({state:'failed',active:false,incomplete:true,issue_code:'recording_disk_full',next_action:'车辆空闲后清理磁盘空间，再检查录制日志'}));
-  assert.equal(metrics.get('metric-recording').textContent,'录像不完整');assert.match(context.alertsPanel.textContent,/front.*录像不完整.*下一步.*清理磁盘/);
-  assert.equal(context.alertsPanel.className,'alerts warn');assert.equal(context.driverCriticalVideoHealth().ready,true);
-  assert.equal(JSON.stringify(context.currentControl()),input);assert.equal(JSON.stringify(context.controlProfileState),profile);
-  assert.equal(JSON.stringify(context.nativeIntentEnvelope(context.currentControl())),intent);assert(fixture.pressed.has('ArrowUp'));assert.equal(fixture.requests.length,0);
-  publish(recordingLane());assert.equal(metrics.get('metric-recording').textContent,'录像不完整');assert.match(context.alertsPanel.textContent,/不能补回此前缺口/);
-});
-
-test('actual shipped monitor keeps missing, mismatched and expired recording status unconfirmed',async()=>{
-  const {context,metrics,publish}=await recordingMonitorFixture();
-  publish(undefined);assert.match(metrics.get('metric-recording').textContent,/未确认/);
-  publish(recordingLane(),{session_id:'old-session'});assert.match(metrics.get('metric-recording').textContent,/未确认/);
-  publish(recordingLane(),{reported_at_utc_ms:0});assert.match(metrics.get('metric-recording').textContent,/未确认/);
-  publish(recordingLane());assert.match(metrics.get('metric-recording').textContent,/录制进行中.*待结束确认/);
-  context.mediaStatusReceivedAt-=3001;context.renderMonitoring();assert.match(metrics.get('metric-recording').textContent,/未确认/);
-});
-
-test('actual shipped monitor cannot refresh stale worker evidence with a new parent poll',async()=>{
-  const {context,metrics,publish}=await recordingMonitorFixture();
-  for(const workerTime of [undefined,null,0,97165,100167,'100166']){
-    publish(recordingLane({reported_at_utc_ms:workerTime}));
-    assert.match(metrics.get('metric-recording').textContent,/未确认/);
-    assert.equal(context.driverCriticalVideoHealth().ready,true);assert(context.currentControl().throttle>0);
-  }
-  publish(recordingLane({reported_at_utc_ms:97166}));assert.match(metrics.get('metric-recording').textContent,/录制进行中/);
-  publish(recordingLane({state:'failed',active:false,incomplete:true,issue_code:'recording_admission_overflow',reported_at_utc_ms:97165}));
-  assert.match(metrics.get('metric-recording').textContent,/录像不完整.*未确认/);
-  publish(recordingLane());assert.equal(metrics.get('metric-recording').textContent,'录像不完整');
-});
-
-test('actual shipped monitor accepts only real final EOS and closed segment evidence for current-attempt finalization',async()=>{
-  const {context,metrics,publish}=await recordingMonitorFixture();
-  const finalized=recordingLane({active:false,state:'finalized',final_eos_received:true,finalized_segments:1,unfinished_segments:0});
-  for(const bad of [{final_eos_received:false},{unfinished_segments:1},{finalized_segments:0},{worker_input_access_units:11},{summary_persisted:false},{status_revision:0}]){
-    publish({...finalized,...bad});assert.match(metrics.get('metric-recording').textContent,/未确认/);assert.doesNotMatch(metrics.get('metric-recording').textContent,/封装完成/);
-  }
-  publish(finalized);assert.match(metrics.get('metric-recording').textContent,/本次录像封装完成/);
-  publish({...finalized,incomplete:true});assert.match(metrics.get('metric-recording').textContent,/完整性待确认/);
-  publish(finalized);assert.match(metrics.get('metric-recording').textContent,/完整性待确认/);
-  context.nativeControlSessionId='new-session';publish(finalized,{session_id:'new-session'});assert.match(metrics.get('metric-recording').textContent,/本次录像封装完成/);
-});
-
-test('actual shipped monitor handles malformed and duplicate recording lanes without throwing or claiming readiness',async()=>{
-  const {context,metrics,publish}=await recordingMonitorFixture();
-  for(const lanes of [[null],[false],[3],['invalid'],[{camera_id:'front',recording:3}],
-    [{camera_id:'front',recording:recordingLane()},{camera_id:'front',recording:recordingLane()}],
-    [{camera_id:'front',recording:recordingLane({accepted_access_units:null})}],
-    [{camera_id:'front',recording:recordingLane({incomplete:'false'})}],
-    [{camera_id:null,recording:recordingLane({incomplete:true,issue_code:'recording_admission_overflow'})}],
-    [{camera_id:'front',recording:recordingLane({configured_enabled:false,active:true,state:'disabled'})}],
-    [{camera_id:'front',recording:recordingLane({configured_enabled:false,active:false,state:'recording'})}]]){
-    assert.doesNotThrow(()=>publish(undefined,{lanes}));assert.match(metrics.get('metric-recording').textContent,/未确认/);
-    assert.equal(context.driverCriticalVideoHealth().ready,true);
-  }
-  context.latestRuntimeStatus.vehicle_id=undefined;publish(recordingLane(),{vehicle_id:undefined});
-  assert.match(metrics.get('metric-recording').textContent,/未确认/);
-});
-
-test('actual shipped monitor distinguishes unconfirmed finalization evidence from proven AU loss and scopes both to the current session',async()=>{
-  const {context,metrics,publish,fixture}=await recordingMonitorFixture();
-  const input=JSON.stringify(context.currentControl());
-  publish(recordingLane({state:'failed',active:false,incomplete:true,issue_code:'recording_status_unconfirmed',
-    next_action:'保留片段并核查最终封装证据'}));
-  assert.match(metrics.get('metric-recording').textContent,/证据不足.*完整性待确认/);
-  assert.match(context.alertsPanel.textContent,/保留片段.*封装证据/);assert.doesNotMatch(context.alertsPanel.textContent,/缺口|缺录|无法补录|不能补回/);
-  publish(recordingLane({active:false,state:'finalized',final_eos_received:true,finalized_segments:1,unfinished_segments:0}));
-  assert.match(metrics.get('metric-recording').textContent,/完整性待确认/);assert.doesNotMatch(context.alertsPanel.textContent,/缺口|不能补回/);
-  publish(recordingLane({state:'failed',active:false,incomplete:true,issue_code:'recording_admission_overflow'}));
-  assert.equal(metrics.get('metric-recording').textContent,'录像不完整');assert.match(context.alertsPanel.textContent,/已确认缺口.*不能补回/);
-  publish(recordingLane({state:'failed',active:false,incomplete:true,issue_code:'recording_status_unconfirmed'}));
-  assert.equal(metrics.get('metric-recording').textContent,'录像不完整');assert.match(context.alertsPanel.textContent,/已确认缺口/);
-  context.nativeControlSessionId='new-session';publish(recordingLane({state:'failed',active:false,incomplete:true,issue_code:'recording_status_unconfirmed'}),{session_id:'new-session'});
-  assert.match(metrics.get('metric-recording').textContent,/完整性待确认/);assert.doesNotMatch(context.alertsPanel.textContent,/已确认缺口|不能补回/);
-  publish(recordingLane(),{session_id:'new-session'});assert.match(metrics.get('metric-recording').textContent,/完整性待确认/);
-  context.nativeControlSessionId='third-session';publish(recordingLane(),{session_id:'third-session'});
-  assert.match(metrics.get('metric-recording').textContent,/录制进行中/);assert.equal(context.recordingMonitorState.incomplete,false);
-  assert.equal(JSON.stringify(context.currentControl()),input);assert.equal(context.driverCriticalVideoHealth().ready,true);assert.equal(fixture.requests.length,0);
-});
-
-test('actual shipped monitor renders vehicle-only ESTOP and its source in the critical banner before recovery and recording warnings',async()=>{
-  const {context,publish}=await recordingMonitorFixture();
+test('actual shipped monitor renders vehicle-only ESTOP and its source in the critical banner before recovery warnings',async()=>{
+  const {context,publish}=await monitorFixture();
   context.estopStatus={hidden:true,textContent:''};context.controlRecoveryStatus={hidden:true,textContent:''};
   context.vehicleTelemetry=null;context.vehicleTelemetryReceivedAt=null;context.polling=true;
   const banner=controlPageSource.split('\n').find(line=>line.startsWith('function renderEstopRequest('));
   const recovery=controlPageSource.split('\n').find(line=>line.startsWith('function renderControlRecovery('));
   assert(banner);assert(recovery);vm.runInContext(banner+'\n'+recovery,context);
-  publish(recordingLane({state:'failed',active:false,incomplete:true,issue_code:'recording_admission_overflow',next_action:'检查录像存储'}));
+  publish();
   context.estopLatched=false;
   for(const [source,reason,label] of [['physical_estop','physical-test-reason',/物理急停/],
     ['page_request','page-test-reason',/控制页面/],['software_fault','software-test-reason',/软件故障/],['unknown_source','',/车端遥测.*急停/]]){
@@ -2410,7 +2311,7 @@ test('actual shipped monitor renders vehicle-only ESTOP and its source in the cr
     context.vehicleTelemetryReceivedAt=context.performance.now();context.renderMonitoring();
     assert.equal(context.estopLatched,false);assert.equal(context.estopStatus.hidden,false);assert.match(context.estopStatus.textContent,label);
     assert.equal(context.alertsPanel.className,'alerts critical');assert.match(context.alertsPanel.textContent,label);
-    assert.match(context.alertsPanel.textContent,/录像不完整/);assert.equal(context.controlRecoveryStatus.hidden,true);
+    assert.equal(context.controlRecoveryStatus.hidden,true);
     if(reason){assert(context.estopStatus.textContent.includes(reason));assert(context.alertsPanel.textContent.includes(reason))}
     const shown=context.estopStatus.textContent;context.renderEstopRequest();assert.equal(context.estopStatus.textContent,shown);
   }
@@ -2419,7 +2320,6 @@ test('actual shipped monitor renders vehicle-only ESTOP and its source in the cr
   context.vehicleTelemetry=null;context.renderMonitoring();assert.match(context.estopStatus.textContent,/请求已锁定.*等待车端/);
   assert.equal(context.alertsPanel.className,'alerts critical');
   context.estopLatched=false;context.renderMonitoring();assert.equal(context.estopStatus.hidden,true);
-  assert.equal(context.alertsPanel.className,'alerts warn');assert.match(context.alertsPanel.textContent,/录像不完整/);
 });
 
 test('offline AbortController delivers one abort event and preserves its reason without disabling production cancellation',()=>{

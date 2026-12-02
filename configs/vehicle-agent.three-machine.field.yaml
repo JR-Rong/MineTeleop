@@ -54,16 +54,6 @@ media:
       height: 720
       fps: 30
       bitrate_kbps: 1500
-  record_profiles:
-    reuse_realtime:
-      codec: h265
-      encoder: reuse_realtime
-      width: source
-      height: source
-      fps: source
-      bitrate_kbps: 1500
-      segment_seconds: 2
-
 cameras:
   - id: drive_front
     enabled: true
@@ -76,7 +66,6 @@ cameras:
     capture_height: 1080
     capture_fps: 30
     realtime_profile: realtime_720p30
-    record_profile: reuse_realtime
   - id: drive_rear
     enabled: true
     critical_for_control: true
@@ -88,7 +77,6 @@ cameras:
     capture_height: 1080
     capture_fps: 30
     realtime_profile: realtime_720p30
-    record_profile: reuse_realtime
   - id: fish_front
     enabled: true
     critical_for_control: true
@@ -100,7 +88,6 @@ cameras:
     capture_height: 1080
     capture_fps: 30
     realtime_profile: realtime_720p30
-    record_profile: reuse_realtime
   - id: fish_rear
     enabled: true
     critical_for_control: true
@@ -112,7 +99,6 @@ cameras:
     capture_height: 1080
     capture_fps: 30
     realtime_profile: realtime_720p30
-    record_profile: reuse_realtime
   - id: fish_left
     enabled: true
     critical_for_control: true
@@ -124,7 +110,6 @@ cameras:
     capture_height: 1080
     capture_fps: 30
     realtime_profile: realtime_720p30
-    record_profile: reuse_realtime
   - id: fish_right
     enabled: true
     critical_for_control: true
@@ -136,7 +121,6 @@ cameras:
     capture_height: 1080
     capture_fps: 30
     realtime_profile: realtime_720p30
-    record_profile: reuse_realtime
 
 hardware:
   can:
@@ -193,18 +177,6 @@ field_safety:
   time_sync_interval_ms: 30000
   time_sync_samples: 7
 
-recording:
-  enabled: false
-  root_dir: recordings
-  min_free_gb: 1
-  delete_uploaded_when_below_free_gb: 0.5
-  delete_unuploaded_when_below_free_gb: false
-
-upload:
-  enabled: false
-  backend: local_archive
-
-# Native CAN adapter; packaged launcher resolves the bundled bridge library.
 vehicle_adapter:
   type: can
   integration:

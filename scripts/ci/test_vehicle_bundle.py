@@ -16,7 +16,7 @@ import unittest
 CHECKER = Path(__file__).resolve().parents[1] / "test" / "check_cpp_ubuntu_bundle.sh"
 PACKAGE = "mine-teleop-vehicle-ubuntu22.04-x64-fixture"
 PACKAGE_FILES = (
-    "bin/mine-teleop", "bin/mine-teleop-run", "bin/mine-teleop-recorder",
+    "bin/mine-teleop", "bin/mine-teleop-run",
     "bin/mine-teleop-aravis-camera", "lib/vendor/chassis/libmine_teleop_chassis_bridge.so",
     "lib/gstreamer-1.0/libgstvideorate.so",
     "lib/vendor/chassis/libchassis_control.so", "config/vehicle-agent.yaml",
@@ -56,14 +56,7 @@ class VehicleBundleAdmissionTests(unittest.TestCase):
         return subprocess.run(["bash", str(CHECKER), str(self.archive)], env=self.environment,
                               capture_output=True, text=True, timeout=10)
 
-    def test_missing_recorder_is_rejected_before_any_runtime_check(self):
-        self.package(omit="bin/mine-teleop-recorder")
-        result = self.check()
-        self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertIn("required bundle path is missing: " + PACKAGE + "/bin/mine-teleop-recorder", result.stderr)
-        self.assertFalse(self.marker.exists(), "missing helper reached Docker execution")
-
-    def test_present_recorder_reaches_only_the_isolated_runtime_boundary(self):
+    def test_valid_bundle_reaches_only_the_isolated_runtime_boundary(self):
         self.package()
         result = self.check()
         self.assertEqual(result.returncode, 77, result.stderr)

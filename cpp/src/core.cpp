@@ -1953,14 +1953,6 @@ const MediaProfile& VehicleConfig::realtime_profile(std::string_view name) const
   return *found;
 }
 
-const MediaProfile& VehicleConfig::record_profile(std::string_view name) const {
-  const auto found = std::find_if(record_profiles.begin(), record_profiles.end(), [&](const auto& value) {
-    return value.name == name;
-  });
-  if (found == record_profiles.end()) throw std::runtime_error("unknown record media profile: " + std::string(name));
-  return *found;
-}
-
 std::vector<CameraConfig> VehicleConfig::enabled_cameras() const {
   std::vector<CameraConfig> result;
   std::copy_if(cameras.begin(), cameras.end(), std::back_inserter(result), [](const auto& camera) {
@@ -2018,19 +2010,16 @@ Json VehicleConfig::redacted_summary() const {
       {"max_steering_angle_deg", field_safety.max_steering_angle_deg},
       {"require_time_sync", field_safety.require_time_sync},
       {"max_time_sync_uncertainty_ms", field_safety.max_time_sync_uncertainty_ms},
-      {"recording_root", recording.root_dir.string()},
-      {"recording_enabled", recording.enabled},
       {"mock_control_diagnostic", runtime.mock_control_diagnostic},
-      {"upload_enabled", upload.enabled},
   };
 }
 
 void validate_mock_control_diagnostic(const VehicleConfig& config) {
   if (!config.runtime.mock_control_diagnostic) return;
   if (!config.vehicle_id.starts_with("test_bench_") || config.vehicle_adapter.type != "mock" ||
-      !config.cameras.empty() || config.recording.enabled || config.upload.enabled ||
+      !config.cameras.empty() ||
       !config.runtime.control_enabled || !config.runtime.media_enabled) {
-    throw std::invalid_argument("mock control diagnostic requires test_bench_ identity, mock adapter, empty cameras, no recording/upload and control/signaling enabled");
+    throw std::invalid_argument("mock control diagnostic requires test_bench_ identity, mock adapter, empty cameras, and control/signaling enabled");
   }
 }
 
@@ -2188,27 +2177,6 @@ VehicleConfig load_vehicle_config(const std::filesystem::path& path) {
     config.realtime_profiles.push_back(std::move(value));
   }
 
-  const auto records = root["media"]["record_profiles"];
-  if (records && records.IsMap()) {
-    for (const auto& entry : records) {
-      MediaProfile value;
-      value.name = entry.first.as<std::string>();
-      const auto node = entry.second;
-      value.codec = optional<std::string>(node, "codec", "h264");
-      value.encoder = optional<std::string>(node, "encoder", "x264");
-      const auto width = node["width"];
-      const auto height = node["height"];
-      const auto fps = node["fps"];
-      value.width = width && width.IsScalar() && width.Scalar() != "source" ? width.as<int>() : 0;
-      value.height = height && height.IsScalar() && height.Scalar() != "source" ? height.as<int>() : 0;
-      value.fps = fps && fps.IsScalar() && fps.Scalar() != "source" ? fps.as<int>() : 0;
-      value.bitrate_kbps = required<int>(node, "bitrate_kbps", value.name);
-      value.segment_seconds = optional<int>(node, "segment_seconds", 60);
-      if (value.segment_seconds <= 0) throw std::runtime_error("record segment_seconds must be positive");
-      config.record_profiles.push_back(std::move(value));
-    }
-  }
-
   const auto cameras = root["cameras"];
   if (!cameras || !cameras.IsSequence()) throw std::runtime_error("cameras must be a list");
   std::unordered_set<std::string> camera_ids;
@@ -2228,7 +2196,6 @@ VehicleConfig load_vehicle_config(const std::filesystem::path& path) {
     camera.capture_height = optional<int>(node, "capture_height", 720);
     camera.capture_fps = optional<int>(node, "capture_fps", 30);
     camera.realtime_profile = required<std::string>(node, "realtime_profile", camera.id);
-    camera.record_profile = optional<std::string>(node, "record_profile", "");
     if (camera.reopen_attempts < 0 || camera.reopen_attempts > 10) {
       throw std::runtime_error(camera.id + ".reopen_attempts must be in [0, 10]");
     }
@@ -2245,7 +2212,6 @@ VehicleConfig load_vehicle_config(const std::filesystem::path& path) {
           camera.id + ".capture_width must be positive and even; capture_height and capture_fps must be positive");
     }
     static_cast<void>(config.realtime_profile(camera.realtime_profile));
-    if (!camera.record_profile.empty()) static_cast<void>(config.record_profile(camera.record_profile));
     config.cameras.push_back(std::move(camera));
   }
   const auto enabled_cameras = config.enabled_cameras();
@@ -2414,24 +2380,6 @@ VehicleConfig load_vehicle_config(const std::filesystem::path& path) {
     throw std::runtime_error(
         "field_safety local speed PID, feedback timeout (no greater than control.bridge_apply_timeout_ms), max dt, or hard overspeed margin is invalid");
   }
-
-  const auto recording = root["recording"];
-  config.recording.enabled = optional<bool>(recording, "enabled", false);
-  config.recording.root_dir = optional<std::string>(recording, "root_dir", ".local/recordings");
-  config.recording.min_free_gb = optional<double>(recording, "min_free_gb", 5.0);
-  config.recording.delete_uploaded_when_below_free_gb =
-      optional<double>(recording, "delete_uploaded_when_below_free_gb", 2.0);
-  config.recording.delete_unuploaded_when_below_free_gb =
-      optional<bool>(recording, "delete_unuploaded_when_below_free_gb", false);
-
-  const auto upload = root["upload"];
-  config.upload.enabled = optional<bool>(upload, "enabled", false);
-  config.upload.backend = optional<std::string>(upload, "backend", "local_archive");
-  config.upload.max_bandwidth_mbps = optional<double>(upload, "max_bandwidth_mbps", 5.0);
-  config.upload.trigger_segments = optional<int>(upload, "trigger_segments", 20);
-  config.upload.trigger_network_idle = optional<bool>(upload, "trigger_network_idle", true);
-  config.upload.retry_initial_seconds = optional<int>(upload, "retry_initial_seconds", 10);
-  config.upload.retry_max_seconds = optional<int>(upload, "retry_max_seconds", 600);
 
   const auto adapter = root["vehicle_adapter"];
   config.vehicle_adapter.type = optional<std::string>(adapter, "type", "can");

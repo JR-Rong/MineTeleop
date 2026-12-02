@@ -278,8 +278,8 @@ inline Options options(int argc, char** argv) {
 inline void validate(const VehicleConfig& config) {
   if (config.runtime.control_enabled || config.vehicle_adapter.type != "mock" ||
       config.field_safety.commissioning_mode != "bench" || config.field_safety.max_speed_kph != 0 ||
-      config.recording.enabled || config.upload.enabled || !config.runtime.media_enabled)
-    throw std::invalid_argument("requires media enabled, control disabled, mock adapter, bench, zero speed, recording/upload disabled");
+      !config.runtime.media_enabled)
+    throw std::invalid_argument("requires media enabled, control disabled, mock adapter, bench, and zero speed");
   const auto cameras = config.enabled_cameras();
   if (cameras.empty() || cameras.size() > 8) throw std::invalid_argument("requires 1..8 enabled cameras");
   for (const auto& camera : cameras) {

@@ -196,7 +196,6 @@ def scenario(binary, output, name, environment):
                          "max_time_sync_uncertainty_ms": 25},  # Explicit strict-policy regression, independent of defaults.
         "hardware": {"can": {"interface": "test-no-can"}, "encoding": {}, "network": {}},
         "vehicle_adapter": {"type": "mock"},
-        "recording": {"enabled": False}, "upload": {"enabled": False},
     }))
     stdout, stderr = root / "runtime.stdout", root / "runtime.stderr"
     process = None
@@ -254,7 +253,7 @@ def scenario(binary, output, name, environment):
         assert SECRET_CANARY not in stdout.read_text() + stderr.read_text(), "diagnostics leaked a response secret"
         assert "loopback-synthetic-device" not in stdout.read_text() + stderr.read_text(), "diagnostics leaked the device token"
         assert not any(value.get("event") in {"vehicle_media_lane_configured", "vehicle_vcu_adapter_ready",
-            "vehicle_webrtc_offer_created", "vehicle_recording_attempt_started"} for value in observed), "no session was granted"
+            "vehicle_webrtc_offer_created"} for value in observed), "no session was granted"
         if name == "good":
             # Exercise the real supervisor -> media-child signal path while the
             # child is awaiting a session. SIGTERM must drain its async trace.
