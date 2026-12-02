@@ -50,6 +50,7 @@ def main():
     configuration.write_text(json.dumps({
         "driver": {"id": "driver-console-001"},
         "cloud": {"auth_url": cloud_url + "/auth", "signaling_url": cloud_url + "/signaling"},
+        "control": {"transport_mode": "cloud_only"},
         "logging": {"browser_event_log": str(output / "browser-events.jsonl")},
     }), encoding="utf-8")
     commands = [

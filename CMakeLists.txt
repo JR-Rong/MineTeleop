@@ -788,7 +788,9 @@ if(MINE_TELEOP_BUILD_TESTS)
     find_package(Python3 COMPONENTS Interpreter REQUIRED)
     add_test(NAME mine-teleop-codec-roundtrip-test
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test/codec_roundtrip_probe.py
-        --probe $<TARGET_FILE:mine-teleop-codec-roundtrip-probe>)
+        --probe $<TARGET_FILE:mine-teleop-codec-roundtrip-probe>
+        --decoders avdec_h264,nvv4l2decoder,vtdec_hw
+        --width 160 --height 128)
     set_tests_properties(mine-teleop-codec-roundtrip-test PROPERTIES TIMEOUT 15)
   endif()
   add_executable(mine-teleop-console-assets-tests cpp/tests/console_assets_tests.cpp)
@@ -1085,6 +1087,7 @@ if(MINE_TELEOP_BUILD_TESTS)
       NAME mine-teleop-chassis-bridge-diagnostics-smoke
       COMMAND mine-teleop-chassis-bridge-diagnostics-smoke
     )
+    set_tests_properties(mine-teleop-chassis-bridge-diagnostics-smoke PROPERTIES RUN_SERIAL TRUE)
   endif()
 
   if(UNIX)

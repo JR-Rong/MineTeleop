@@ -208,7 +208,10 @@ bool wait_for_handshake_state(int expected, int timeout_ms = 500) {
       timeout_ms);
 }
 
-void complete_runtime_arming_to_ready(int drive_gear) {
+void complete_runtime_arming_to_ready(
+    int drive_gear,
+    double target_vx = 0.0,
+    double target_ax = 0.0) {
   auto feedback = runtime_feedback(5, 1, 2, 0.0);
   expect(
       mine_teleop_chassis_update_feedback(&feedback) == 0,
@@ -240,7 +243,7 @@ void complete_runtime_arming_to_ready(int drive_gear) {
   const std::array<double, 4> neutral_steering{};
   expect(
       mine_teleop_chassis_apply_state(
-          drive_gear, 0.0, 0.0, neutral_steering.data(), neutral_steering.size()) == 0,
+          drive_gear, target_vx, target_ax, neutral_steering.data(), neutral_steering.size()) == 0,
       "post-Ready active intent priming failed");
   std::this_thread::sleep_for(std::chrono::milliseconds(25));
   expect(
@@ -437,14 +440,19 @@ std::size_t count_logged_events(
 void test_runtime_operator_parking(double vehicle_brake_limit_bar) {
   int sockets[2];
   expect(::socketpair(AF_UNIX, SOCK_DGRAM, 0, sockets) == 0, "parking test transport failed");
+  const std::filesystem::path log_path("/tmp/mine-teleop-operator-parking-smoke.jsonl");
+  std::error_code log_ec;
+  std::filesystem::remove(log_path, log_ec);
   const auto fd = std::to_string(sockets[0]);
   ::setenv("MINE_TELEOP_CHASSIS_TEST_FD", fd.c_str(), 1);
+  ::setenv("MINE_TELEOP_VCU_LOG_PATH", log_path.c_str(), 1);
   auto config = valid_v4_config("mt-test", 800);
   config.max_ordinary_brake_pressure_bar = vehicle_brake_limit_bar;
   const auto parking_pressure_raw = static_cast<std::uint64_t>(
       std::llround(std::min(100.0, vehicle_brake_limit_bar) * 10.0));
   expect(mine_teleop_chassis_open_v4(&config) == 0, "parking runtime open failed");
   ::unsetenv("MINE_TELEOP_CHASSIS_TEST_FD");
+  ::unsetenv("MINE_TELEOP_VCU_LOG_PATH");
   auto feedback = runtime_feedback(3, 1, 2, 0.0);
   expect(mine_teleop_chassis_update_feedback(&feedback) == 0, "parking feedback failed");
   MineTeleopChassisRuntimeControlConfigV3 profile{
@@ -598,6 +606,7 @@ void test_runtime_operator_parking(double vehicle_brake_limit_bar) {
   expect(mine_teleop_chassis_close() == 0, "parking runtime close failed");
   ::close(sockets[0]);
   ::close(sockets[1]);
+  std::filesystem::remove(log_path, log_ec);
 }
 
 void send_diagnostic_feedback(int fd, double actual_torque_nm) {
@@ -1254,6 +1263,11 @@ int main(int argc, char** argv) {
     expect(
         ::socketpair(AF_UNIX, SOCK_DGRAM, 0, transport) == 0,
         "unprivileged adopted bridge transport could not be created");
+    {
+      const int buf_bytes = 4 * 1024 * 1024;
+      static_cast<void>(::setsockopt(transport[0], SOL_SOCKET, SO_SNDBUF, &buf_bytes, sizeof(buf_bytes)));
+      static_cast<void>(::setsockopt(transport[1], SOL_SOCKET, SO_RCVBUF, &buf_bytes, sizeof(buf_bytes)));
+    }
     const auto runtime_log_path =
         std::filesystem::path("/tmp/mine-teleop-vcu-runtime-smoke.jsonl");
     std::filesystem::remove(runtime_log_path, error);
@@ -1581,6 +1595,9 @@ int main(int argc, char** argv) {
                 MINE_TELEOP_CHASSIS_STOP_REASON_CONTROL_APPLY_TIMEOUT,
         "apply timeout did not expose the local ESTOP state");
 
+    expect(
+        mine_teleop_chassis_update_feedback(&feedback) == 0,
+        "pre-post-timeout feedback refresh failed");
     expect(
         mine_teleop_chassis_apply_state(
             3, 5.0, 0.01, steering.data(), steering.size()) == 0,
@@ -1925,6 +1942,7 @@ int main(int argc, char** argv) {
         mine_teleop_chassis_update_feedback(&feedback) == 0,
         "post-signed-speed feedback refresh failed");
 
+    (void)drain_can_frames(transport[1], 10);
     feedback = runtime_feedback(5, 3, 1, 0.0);
     expect(
         mine_teleop_chassis_update_feedback(&feedback) == 0,
@@ -1973,6 +1991,7 @@ int main(int argc, char** argv) {
         "post-arming-motion runtime did not restart the handshake");
     complete_runtime_arming_to_ready(3);
 
+    (void)drain_can_frames(transport[1], 10);
     feedback = runtime_feedback(5, 3, 1, 0.0);
     expect(
         mine_teleop_chassis_update_feedback(&feedback) == 0,
@@ -2755,7 +2774,7 @@ int main(int argc, char** argv) {
     expect(
         wait_for_handshake_state(MINE_TELEOP_VCU_WAIT_PARALLEL_HANDSHAKE),
         "post-physical-emergency runtime did not restart arming");
-    complete_runtime_arming_to_ready(3);
+    complete_runtime_arming_to_ready(3, 5.0, 0.01);
     const auto recovered_frames = drain_can_frames(physical_transport[1], 40);
     expect(
         can_signal(

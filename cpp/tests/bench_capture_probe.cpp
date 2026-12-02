@@ -2,7 +2,6 @@
 // No VehicleMediaRuntime, control service, CAN adapter or HTTP client is created.
 #include "mine_teleop/media.hpp"
 #include "mine_teleop/detail/gstreamer_freshness.hpp"
-#include "mine_teleop/upload.hpp"
 #include "bench_capture_native.hpp"
 #include <csignal>
 #include <sys/wait.h>
@@ -19,7 +18,9 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <openssl/evp.h>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -33,6 +34,27 @@
 namespace {
 using mine_teleop::Json;
 using Clock = std::chrono::steady_clock;
+
+std::string sha256_file(const std::filesystem::path& path) {
+  std::ifstream in(path, std::ios::binary);
+  if (!in) throw std::runtime_error("cannot open file for sha256: " + path.string());
+  std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> ctx(EVP_MD_CTX_new(), &EVP_MD_CTX_free);
+  if (!ctx || EVP_DigestInit_ex(ctx.get(), EVP_sha256(), nullptr) != 1) {
+    throw std::runtime_error("EVP_DigestInit_ex failed");
+  }
+  char buf[8192];
+  while (in.read(buf, sizeof(buf)) || in.gcount() > 0) {
+    if (EVP_DigestUpdate(ctx.get(), buf, static_cast<std::size_t>(in.gcount())) != 1) {
+      throw std::runtime_error("EVP_DigestUpdate failed");
+    }
+  }
+  unsigned char digest[EVP_MAX_MD_SIZE]{};
+  unsigned int digest_len = 0;
+  if (EVP_DigestFinal_ex(ctx.get(), digest, &digest_len) != 1) {
+    throw std::runtime_error("EVP_DigestFinal_ex failed");
+  }
+  return mine_teleop::bench::hex(digest, digest_len);
+}
 std::int64_t milliseconds(Clock::time_point time) {
   return std::chrono::duration_cast<std::chrono::milliseconds>(time.time_since_epoch()).count();
 }
@@ -405,8 +427,8 @@ int main(int argc, char** argv) {
     mine_teleop::bench::NativeDeviceOps ops;mine_teleop::bench::CaptureContainment guard(ops);
     mine_teleop::bench::DurableJournal journal(options.evidence_dir);
     guard.snapshot({cameras[0].device,cameras[1].device});
-    journal.record({{"event","bench_capture_dual_baseline_durable"},{"config_sha256",mine_teleop::sha256_file(options.config)},
-      {"binary_sha256",mine_teleop::sha256_file("/proc/self/exe")},{"snapshot",guard.baselines()},
+    journal.record({{"event","bench_capture_dual_baseline_durable"},{"config_sha256",sha256_file(options.config)},
+      {"binary_sha256",sha256_file("/proc/self/exe")},{"snapshot",guard.baselines()},
       {"scope","G_FMT_G_PARM_not_unknown_driver_private_sensor_controls"}});
     if(supervisor_signal!=0)throw std::runtime_error("stop signal before capture; no mutation dispatched");
     guard.permit_mutation_after_durable_snapshot();

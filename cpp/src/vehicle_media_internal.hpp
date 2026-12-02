@@ -9,6 +9,7 @@
 #include "mine_teleop/detail/ice_diagnostics.hpp"
 #include "mine_teleop/detail/ice_route_policy.hpp"
 #include "mine_teleop/detail/isolated_mock_bench.hpp"
+#include "mine_teleop/detail/latency_histogram.hpp"
 #include "mine_teleop/detail/transient_hold.hpp"
 
 // Release bundles define MINE_TELEOP_BENCH_EXPERIMENTS=0 (CMake option MINE_TELEOP_ENABLE_BENCH_EXPERIMENTS=OFF),
@@ -354,23 +355,7 @@ struct VehicleMediaRuntime::Impl {
       int next_simulate_primary_failure_after_frames,
       std::string connection_id,
       std::shared_ptr<MediaSignalingSequence> signaling_sequence,
-      std::shared_ptr<SessionControlRecoveryLatch> next_control_recovery_latch)
-      : config(std::move(next_config)),
-        signaling(
-            std::move(signaling_url),
-            config.vehicle_id,
-            std::move(device_token),
-            std::move(connection_id),
-            std::move(signaling_sequence),
-            config.cloud.resolve_entries,
-            config.cloud.ca_bundle),
-        control_recovery_latch(
-            next_control_recovery_latch
-                ? std::move(next_control_recovery_latch)
-                : std::make_shared<SessionControlRecoveryLatch>()),
-        frame_timeout_ms(next_frame_timeout_ms),
-        forced_codec(std::move(next_forced_codec)),
-        simulate_primary_failure_after_frames(next_simulate_primary_failure_after_frames);
+      std::shared_ptr<SessionControlRecoveryLatch> next_control_recovery_latch);
   ~Impl();
   void invalidate_native_control_trusted_gear_locked() noexcept;
   static std::string bounded_control_trace_text(std::string_view value);

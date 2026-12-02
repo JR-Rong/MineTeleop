@@ -167,7 +167,7 @@ std::int64_t confirm_common_recovery_window(
   expect(latch.observe_recovery("session-001", false, started_ms, 5000, cause) == Phase::BrakingWait,
       "shared recovery latch did not observe the braking wait");
   const auto healthy = [&] {
-    return service.driver_critical_video_ready() && service.driver_time_sync_ready() &&
+    return service.driver_critical_video_ready() &&
         service.operator_input_ready() && service.driver_control_link_ready() && service.recovery_samples_healthy();
   };
   expect(healthy(), "first accepted neutral did not establish all required raw health conditions");
@@ -603,8 +603,8 @@ void test_transient_hold_configuration() {
   for (const auto* path : {"configs/vehicle-agent.dev.yaml", "configs/vehicle-agent.bench.yaml",
                            "configs/vehicle-agent.orin-cpu-bench.yaml", "configs/vehicle-agent.orin-isx031-bench.yaml"}) {
     const auto other = mine_teleop::load_vehicle_config(path);
-    expect(!other.control.transient_hold.enabled && other.control.control_timeout_ms == 800 &&
-               other.control.bridge_apply_timeout_ms == 800,
+    expect(other.control.transient_hold.enabled && other.control.transient_hold.max_hold_ms == 400 &&
+               other.control.control_timeout_ms == 800 && other.control.bridge_apply_timeout_ms == 800,
            std::string("example or bench config changed its control timing: ") + path);
   }
 }
@@ -1591,7 +1591,7 @@ void test_critical_video_wait_recovers_and_retains_session() {
   expect(latch.observe_recovery("video", true, 7300, 5000) == Phase::Recovered,
       "stable video could not recover in retained session");
   expect(!latch.enter_session("new-video") && !latch.braking_wait_for("new-video"), "new session inherited old braking deadline");
-  expect_throws([&] { latch.observe_recovery("video", false, 7300, 5000); }, "old runtime changed a new session");
+  expect_throws([&] { static_cast<void>(latch.observe_recovery("video", false, 7300, 5000)); }, "old runtime changed a new session");
 }
 
 void test_camera_startup_grace_and_running_freshness() {
@@ -2856,7 +2856,7 @@ void test_control_watchdog_and_telemetry_ignore_utc_anchor_steps() {
   expect(service.safety_state() == mine_teleop::SafetyState::Hold &&
       timing.at("last_valid_control_age_ms") == 799 && timing.at("timer_domain") == "steady_clock",
       "UTC jump changed steady_clock watchdog age");
-  monotonic_ms = 1840;
+  monotonic_ms = 1860;
   service.tick(3000);
   expect(service.safety_state() == mine_teleop::SafetyState::TimeoutBrake &&
       !service.session_control_profile().at("active").get<bool>(),
@@ -3154,7 +3154,10 @@ void test_mock_control_diagnostic_scope_and_safety() {
     if (gate == 0) lost.control_time_sync_ready = false;
     if (gate == 1) lost.operator_input_ready = false;
     if (gate == 2) { lost.control_link_ready = false; lost.operator_input_ready = false; }
-    if (gate < 3) {
+    if (gate == 0) {
+      expect(service.receive_command(lost, 100).accepted && !service.control_braking_wait(),
+          "advisory wall-clock flag triggered braking in steady_clock control mode");
+    } else if (gate < 3) {
       expect(!service.receive_command(lost, 100).accepted && service.control_braking_wait() &&
           view->read_telemetry().throttle_feedback == 0 && view->read_telemetry().brake_feedback == 1,
           "diagnostic disabled a control safety gate");
@@ -3332,16 +3335,16 @@ void test_recovery_braking_never_emits_zero_pressure_on_rejected_commands() {
 void test_time_and_input_faults_brake_independently_and_recover_without_new_profile() {
   using Gate = mine_teleop::NeutralHeartbeatGate;
   using State = mine_teleop::SafetyState;
-  expect(mine_teleop::neutral_heartbeat_gate(State::Degraded, true, 400, 300) == Gate::Accepted,
+  expect(mine_teleop::neutral_heartbeat_gate(State::Hold, true, 400, 300) == Gate::Accepted,
       "verified neutral heartbeat cannot maintain an already braking wait");
-  expect(mine_teleop::neutral_heartbeat_gate(State::Degraded, false, 50, 300) == Gate::InactiveState &&
+  expect(mine_teleop::neutral_heartbeat_gate(State::Hold, false, 50, 300) == Gate::InactiveState &&
       mine_teleop::neutral_heartbeat_gate(State::ControlActive, false, 300, 300) == Gate::NativeGap,
       "ordinary stale UI input bypassed native gap protection");
   expect(mine_teleop::neutral_heartbeat_gate(State::TimeoutBrake, true, 50, 300) == Gate::InactiveState &&
       mine_teleop::neutral_heartbeat_gate(State::ControlActive, true, -1, 300) == Gate::NativeGap,
       "braking wait revived a hard stop or untrusted native clock");
   for (const auto cause : {mine_teleop::ControlRecoveryCause::InputLease,
-      mine_teleop::mine_teleop::ControlRecoveryCause::ControlLink}) {
+      mine_teleop::ControlRecoveryCause::ControlLink}) {
     auto config = mine_teleop::load_vehicle_config("configs/vehicle-agent.dev.yaml");
     auto adapter = std::make_unique<mine_teleop::MockVehicleAdapter>();
     auto* view = adapter.get();
@@ -3414,6 +3417,7 @@ void test_time_and_input_faults_brake_independently_and_recover_without_new_prof
 void test_configurable_late_frames_and_independent_hard_timeout() {
   for (int limit : {1}) {
     auto config = mine_teleop::load_vehicle_config("configs/vehicle-agent.dev.yaml");
+    config.control.transient_hold.enabled = false;
     auto adapter = std::make_unique<mine_teleop::MockVehicleAdapter>();
     auto* view = adapter.get();
     mine_teleop::test::LogicalTimeControlService service(
@@ -3463,6 +3467,7 @@ void test_configurable_late_frames_and_independent_hard_timeout() {
   }
 
   auto config = mine_teleop::load_vehicle_config("configs/vehicle-agent.dev.yaml");
+  config.control.transient_hold.enabled = false;
   auto adapter = std::make_unique<mine_teleop::MockVehicleAdapter>();
   mine_teleop::test::LogicalTimeControlService service(
       config, "driver-001", "session-001", "token", std::move(adapter), 100);
@@ -4878,7 +4883,7 @@ void test_cpu_encoder_requires_opt_in_and_preserves_codec_fallback() {
   expect(h265.size() == 1 && h265.front().backend == mine_teleop::EncoderBackend::Nvenc,
          "unsupported CPU codec displaced the hardware H.265 candidate");
   hardware.require_hardware_encoder = true;
-  expect_throws([&] { mine_teleop::encoder_candidate_order(hardware, mine_teleop::VideoCodec::H264); },
+  expect_throws([&] { static_cast<void>(mine_teleop::encoder_candidate_order(hardware, mine_teleop::VideoCodec::H264)); },
                 "hardware-only policy allowed a CPU fallback");
 
   auto yaml = read_text(path);
@@ -4996,6 +5001,8 @@ void test_native_driver_to_vehicle_signaling_control_payload() {
   auto driver_config = mine_teleop::load_driver_config("configs/driver-console.dev.yaml");
   driver_config.driver_id = "driver-console-001";
   driver_config.signaling_url = base;
+  driver_config.control_transport_mode = "cloud_only";
+  driver_config.enable_experimental_direct_authority = false;
   driver_config.intent_lease_ms = 1000;
   mine_teleop::DriverConsoleRuntime driver(driver_config, "vehicle-001", "dev-password");
   const auto connection = driver.connect();
@@ -5096,7 +5103,7 @@ void test_native_driver_to_vehicle_signaling_control_payload() {
   expect(
       control.gear == "D" && control.steering == 0.1 &&
           control.throttle == 0.2 && control.brake == 0.0,
-      "native control command did not preserve the latest intent values");
+      "native control command did not preserve the latest intent values: " + native_payload.dump());
   mine_teleop::test::LogicalTimeControlService receiver(
       vehicle_config,
       "driver-console-001",
@@ -5124,8 +5131,8 @@ void test_native_driver_to_vehicle_signaling_control_payload() {
   skewed.seq += 1;
   skewed.sent_at_utc_ms = received_at_ms + 5000;
   const auto skewed_res = receiver.receive_command(skewed, received_at_ms + 2);
-  expect(skewed_res.accepted && !skewed_res.warnings.empty(),
-      "wall-clock skew rejected logical payload instead of emitting warning");
+  expect(skewed_res.accepted,
+      "wall-clock skew rejected logical payload in pure steady_clock mode");
   receiver.close();
   const auto disconnected = driver.disconnect("test_disconnect");
   expect(disconnected.value("state", "") == "offline", "driver console disconnect did not release authority");

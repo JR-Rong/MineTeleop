@@ -243,7 +243,8 @@ class FeedbackTransportSender {
   struct Health : Rolling {
     std::uint64_t seq{}; std::int64_t progress{}; unsigned anomalies{};
     void note(std::uint64_t sequence, std::int64_t age, std::int64_t now, bool accepted) {
-      if (sequence <= seq) return; seq = sequence;
+      if (sequence <= seq) return;
+      seq = sequence;
       if (!accepted || age > NativeControlAckRecovery::kFreshAckMs) { count = 0; if (anomalies < NativeControlAckRecovery::kConsecutiveAnomalies) ++anomalies; return; }
       anomalies = 0; add(age); progress = now;
     }

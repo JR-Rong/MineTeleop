@@ -424,7 +424,7 @@ ReceiveResult VehicleControlService::receive_command(const ControlCommand& comma
     if (active_session_profile_ && safety_.state() == SafetyState::Hold &&
         safety_.last_valid_receive_ms() && arrival_monotonic_ms - *safety_.last_valid_receive_ms() >=
             control_limits_.at("read_only_control_safety").at("degraded_timeout_ms").get<int>()) {
-      if (transient_hold_enabled() && !control_braking_wait_)
+      if (transient_hold_enabled() && !control_braking_wait_ && !recovery_brake_hold_)
         handle_transient_action(transient_hold_.set_cause(detail::TransientCause::ControlGap, true, arrival_monotonic_ms),
             ControlRecoveryCause::ControlLink, timestamp_ms);
       else
@@ -437,7 +437,7 @@ ReceiveResult VehicleControlService::receive_command(const ControlCommand& comma
     if (timing_violation && active_session_profile_ &&
         (safety_.state() == SafetyState::ControlActive ||
          safety_.state() == SafetyState::Hold)) {
-      if (transient_hold_enabled() && !control_braking_wait_) {
+      if (transient_hold_enabled() && !control_braking_wait_ && !recovery_brake_hold_) {
         // Late commands are one more transient cause: hold instead of braking.
         handle_transient_action(transient_hold_.set_cause(detail::TransientCause::LateCommands, true, arrival_monotonic_ms),
             ControlRecoveryCause::ControlLink, timestamp_ms);
@@ -504,7 +504,7 @@ ReceiveResult VehicleControlService::receive_command(const ControlCommand& comma
     }
   }
   if (!effective.estop && (control_braking_wait_ || timing_rearm_required_ ||
-      (safety_.state() == SafetyState::Hold && !transient_hold_enabled())) &&
+      (safety_.state() == SafetyState::Hold && !transient_hold_.active())) &&
       (effective.throttle > 1e-9 || std::abs(effective.steering) > 1e-9 ||
        (control_braking_wait_ && last_effective_command_ && effective.gear != last_effective_command_->gear))) {
     // Recovery is intentionally explicit: a command gap withdraws traction,
@@ -804,7 +804,7 @@ bool VehicleControlService::handle_transient_action(detail::TransientHoldAction 
 
 void VehicleControlService::observe_vehicle_video_transient(bool stale, std::int64_t timestamp_ms) {
   vehicle_video_transient_ = stale;
-  if (!transient_hold_enabled() || control_braking_wait_) return;
+  if (!transient_hold_enabled() || control_braking_wait_ || recovery_brake_hold_) return;
   handle_transient_action(transient_hold_.set_cause(detail::TransientCause::VehicleVideoStale, stale, monotonic_clock_()),
       ControlRecoveryCause::CriticalVideo, timestamp_ms);
 }
@@ -845,7 +845,7 @@ void VehicleControlService::evaluate_control_watchdog() {
   // require_input_rearm() also forces it (for example when a braking wait is released) while commands keep
   // arriving, so the gap itself, measured from the last valid command, must have reached the threshold.
   const auto last_valid = safety_.last_valid_receive_ms();
-  if (transient_hold_enabled() && !control_braking_wait_ && !transient_hold_.escalated() &&
+  if (transient_hold_enabled() && !control_braking_wait_ && !recovery_brake_hold_ && !transient_hold_.escalated() &&
       safety_.state() == SafetyState::Hold && last_valid && now - *last_valid >= degraded_timeout_ms_ &&
       handle_transient_action(transient_hold_.set_cause(detail::TransientCause::ControlGap, true, now),
           ControlRecoveryCause::ControlLink, 0))
