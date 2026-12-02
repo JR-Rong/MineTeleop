@@ -91,9 +91,7 @@ struct ControlCommand {
   bool recovery_sample_healthy{true};
   std::uint64_t recovery_bad_sample_revision{0};
   std::uint64_t recovery_brake_revision{0};
-  // Signed only after the vehicle advertised transient-hold-v1. The transient
-  // video flag is only meaningful with critical_video_ready=false.
-  bool transient_hold_capable{false};
+  // Meaningful with critical_video_ready=false (stale/muted vs fault).
   bool critical_video_transient{false};
 
   void validate() const;
@@ -361,7 +359,7 @@ enum class SafetyState {
   Init,
   Standby,
   ControlActive,
-  Degraded,
+  Hold,
   TimeoutBrake,
   Estop,
   Fault,
@@ -484,8 +482,8 @@ struct CloudConfig {
 [[nodiscard]] bool ice_transport_policy_is_valid(std::string_view value);
 
 struct VehicleRuntimeConfig {
-  // Internal only: zero keeps the reviewed default closed. Not YAML-loaded.
-  int experimental_direct_authority_max_ms{0};
+  // Lightweight P2P short lease ceiling (60s product default; 0 disables).
+  int experimental_direct_authority_max_ms{60 * 1000};
   bool control_enabled{true};
   bool media_enabled{true};
   bool mock_control_diagnostic{false};
@@ -979,7 +977,6 @@ class VehicleControlService {
   bool recovery_samples_healthy_{true};
   std::uint64_t recovery_bad_sample_revision_{0};
   std::uint64_t recovery_brake_revision_{0};
-  bool transient_hold_negotiated_{false};
   bool driver_critical_video_transient_{false};
   bool vehicle_video_transient_{false};
   std::optional<ControlOutput> hold_output_;

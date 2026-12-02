@@ -122,10 +122,8 @@ struct SignalingServerConfig {
   // isolated test_bench_001 permission; ordinary login requests cannot opt in.
   std::unordered_map<std::string, std::int64_t> mock_test_login_ttl_ms;
   std::int64_t control_token_ttl_ms{5 * 60 * 1000};
-  // Internal review-only configuration. Zero disables short direct authority;
-  // no YAML/CLI activation. A stable exclusive durable journal is mandatory.
-  std::int64_t experimental_direct_authority_lease_ms{0};
-  std::filesystem::path experimental_direct_authority_journal;
+  // Lightweight P2P short lease duration (60s product default; 0 disables).
+  std::int64_t experimental_direct_authority_lease_ms{60 * 1000};
   std::int64_t vehicle_heartbeat_timeout_ms{15 * 1000};
   std::int64_t driver_heartbeat_timeout_ms{15 * 1000};
   std::int64_t connection_reaper_interval_ms{250};
@@ -290,7 +288,6 @@ class SignalingService {
   void close_sessions_for_driver(std::string_view driver_id, std::string_view reason);
   void transition_session(Session& session, SessionState next, std::string_view reason);
   void close_session(Session& session, std::string_view reason);
-  void persist_direct_authority_state(const Json& snapshot);
   [[nodiscard]] ServerResponse handle_direct_authority_post(const HttpRequest& request);
   [[nodiscard]] bool direct_authority_vehicle_reserved(std::string_view vehicle) const;
   std::string approver_login_bucket(const HttpRequest& request, std::int64_t timestamp_ms);
@@ -305,8 +302,6 @@ class SignalingService {
 
   SignalingServerConfig config_;
   std::string service_instance_id_;
-  std::shared_ptr<void> direct_authority_journal_lock_;
-  std::mutex direct_authority_write_mutex_;
   Json direct_authority_journal_ = Json::object();
   std::unordered_map<std::string, std::int64_t> direct_authority_reservations_;
   std::uint64_t direct_authority_next_epoch_{0};
@@ -393,9 +388,7 @@ struct DriverConfig {
   // In-process opt-in for a video-only viewer. It is not a YAML option and
   // must never start the control sender, control WSS, or accept control APIs.
   bool receive_only{false};
-  // In-process switch, never read from YAML: the Windows mock client keeps the
-  // existing safety behavior and ignores a vehicle's transient hold offer.
-  bool disable_transient_hold{false};
+
   // In-process opt-in for a control client that must verify its peer and
   // video before creating the first input. Not loaded from YAML.
   bool defer_control_bootstrap{false};
@@ -628,10 +621,7 @@ class DriverConsoleRuntime {
   bool control_transport_vehicle_capable_{false}; // mutex_
   bool emergency_stop_vehicle_capable_{false}; // mutex_
   bool feedback_transport_vehicle_capable_{false}; // mutex_
-  bool transient_hold_vehicle_capable_{false};  // mutex_
-  int transient_control_tolerance_ms_{0};       // mutex_
-  int transient_video_tolerance_ms_{0};         // mutex_
-  void observe_transient_hold_offer_locked(const Json& payload);
+  int driver_ack_tolerance_ms_{0}; // mutex_
   detail::FeedbackTransportSender feedback_transport_sender_; // existing transport mutex
   bool feedback_transport_enabled_{false};
   bool feedback_transport_dc_is_p2p_{false};

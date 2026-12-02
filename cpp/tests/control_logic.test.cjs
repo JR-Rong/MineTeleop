@@ -2371,11 +2371,11 @@ test('the shipped safety-state handler logs hold changes once and keeps held inp
     clientLog: (event, details) => logs.push({event, details}), clearControlInput: (...args) => cleared.push(args)});
   vm.runInContext(handler[0], context);
   const hold = {active: true, causes: ['control_gap'], last: null};
-  context.applyVehicleSafetyState('DEGRADED', {rearm_required: false, transient_hold: hold});
+  context.applyVehicleSafetyState('HOLD', {rearm_required: false, transient_hold: hold});
   assert.deepEqual(cleared, [], 'a transient hold cleared the held driver input');
   assert.equal(logs.filter(entry => entry.event === 'driver_transient_hold_observed').length, 1);
   assert.deepEqual(JSON.parse(JSON.stringify(logs[0].details)), {active: true, causes: ['control_gap'], last: null});
-  context.applyVehicleSafetyState('DEGRADED', {rearm_required: false, transient_hold: hold});
+  context.applyVehicleSafetyState('HOLD', {rearm_required: false, transient_hold: hold});
   assert.equal(logs.filter(entry => entry.event === 'driver_transient_hold_observed').length, 1, 'an unchanged hold was logged again');
   const last = {outcome: 'resumed', duration_ms: 120};
   context.applyVehicleSafetyState('CONTROL_ACTIVE', {rearm_required: false, transient_hold: {active: false, causes: [], last}});
@@ -2384,7 +2384,7 @@ test('the shipped safety-state handler logs hold changes once and keeps held inp
   assert.equal(observed[1].details.active, false);
   assert.equal(observed[1].details.last.outcome, 'resumed');
   // The escalated case keeps the existing behavior: DEGRADED with a required re-press clears the input.
-  context.applyVehicleSafetyState('DEGRADED', {rearm_required: true, transient_hold: {active: false}});
+  context.applyVehicleSafetyState('HOLD', {rearm_required: true, transient_hold: {active: false}});
   assert.equal(cleared.length, 1, 'an escalated degrade no longer clears the held input');
 });
 test('a video-only hold shows an info banner while the vehicle stays CONTROL_ACTIVE', () => {
@@ -2402,31 +2402,17 @@ test('a video-only hold shows an info banner while the vehicle stays CONTROL_ACT
     control_braking_wait: false, recovery_brake_hold: false, transient_hold: {active: false}}}, true, false);
   assert.equal(idle.visible, false);
 });
-test('budget escalation explains the unstable link', () => {
-  const guidance = logic.controlRecoveryGuidance({control_braking_wait: true, rearm_required: true,
-    driver_control_link_ready: true, recovery_samples_healthy: false,
-    transient_hold: {active: false, holds_in_window: 7,
-      last: {outcome: 'escalated', escalation_reason: 'budget_count_exceeded'}}}, true);
-  assert.match(guidance.text, /链路不稳定（1 分钟内保持 7 次）/);
-  const plain = logic.controlRecoveryGuidance({control_braking_wait: true, rearm_required: true,
-    driver_control_link_ready: true, recovery_samples_healthy: false,
-    transient_hold: {active: false, holds_in_window: 1,
-      last: {outcome: 'escalated', escalation_reason: 'hold_duration_exceeded'}}}, true);
-  assert.doesNotMatch(plain.text, /链路不稳定/);
-});
-test('monitoring row states the negotiation, the live hold and the last outcome', () => {
-  const runtime = {native_control: {transient_hold: {negotiated: true}}};
-  assert.equal(logic.transientHoldPresentation({native_control: {transient_hold: {negotiated: false}}}, null).text, '未启用');
-  assert.equal(logic.transientHoldPresentation({}, null).text, '未启用');
-  assert.match(logic.transientHoldPresentation(runtime, null).text, /等待车端状态/);
-  const live = logic.transientHoldPresentation(runtime, {control_timing: {transient_hold: {active: true}}});
+test('monitoring row states unified HOLD status and the last outcome without budget window', () => {
+  assert.equal(logic.transientHoldPresentation({}, {control_timing: {transient_hold: {enabled: false}}}).text, '未启用');
+  assert.match(logic.transientHoldPresentation({}, null).text, /等待车端状态/);
+  const live = logic.transientHoldPresentation({}, {control_timing: {transient_hold: {active: true}}});
   assert.deepEqual([live.text, live.level], ['保持中', 'warn']);
-  const resumed = logic.transientHoldPresentation(runtime, {control_timing: {transient_hold: {active: false,
-    holds_in_window: 2, last: {outcome: 'resumed', duration_ms: 412.4}}}});
-  assert.equal(resumed.text, '1 分钟内 2 次 · 最近 412 ms 已自动恢复');
+  const resumed = logic.transientHoldPresentation({}, {control_timing: {transient_hold: {active: false,
+    last: {outcome: 'resumed', duration_ms: 412.4}}}});
+  assert.equal(resumed.text, '待命 · 最近 412 ms 已自动恢复');
   assert.equal(resumed.level, 'ok');
-  const escalated = logic.transientHoldPresentation(runtime, {control_timing: {transient_hold: {active: false,
-    holds_in_window: 7, last: {outcome: 'escalated', duration_ms: 700}}}});
+  const escalated = logic.transientHoldPresentation({}, {control_timing: {transient_hold: {active: false,
+    last: {outcome: 'escalated', duration_ms: 700}}}});
   assert.match(escalated.text, /已升级为制动等待/);
   assert.equal(escalated.level, 'critical');
 });

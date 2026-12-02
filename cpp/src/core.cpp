@@ -1024,8 +1024,8 @@ void ControlCommand::validate() const {
   require_finite_range(brake, 0.0, 1.0, "brake");
   if (!estop && !control_link_ready && operator_input_ready)
     throw std::invalid_argument("control link wait must also withdraw operator input readiness");
-  if (!estop && critical_video_transient && (!transient_hold_capable || critical_video_ready))
-    throw std::invalid_argument("critical_video_transient requires transient_hold and critical_video_ready=false");
+  if (!estop && critical_video_transient && critical_video_ready)
+    throw std::invalid_argument("critical_video_transient requires critical_video_ready=false");
 }
 
 Json ControlCommand::to_json() const {
@@ -1046,10 +1046,7 @@ Json ControlCommand::to_json() const {
   value["recovery_bad_sample_revision"] = recovery_bad_sample_revision;
   value["recovery_brake_revision"] = recovery_brake_revision;
   value["control_token"] = control_token;
-  if (transient_hold_capable) {
-    value["transient_hold"] = std::string(detail::kTransientHoldCapability);
-    value["critical_video_transient"] = critical_video_transient;
-  }
+  if (critical_video_transient) value["critical_video_transient"] = true;
   return value;
 }
 
@@ -1096,15 +1093,6 @@ ControlCommand ControlCommand::from_json(const Json& value) {
     // readiness bit. A V7 relay that strips it still causes independent braking.
     command.control_link_ready = command.estop || value.value("control_link_ready", true);
     command.control_token = value.at("control_token").get<std::string>();
-    // Optional transient-hold fields. A verified ESTOP never depends on them:
-    // unknown or contradictory values are ignored for a stop and rejected otherwise.
-    if (value.contains("transient_hold")) {
-      const auto& marker = value.at("transient_hold");
-      const bool known = marker.is_string() &&
-          marker.get_ref<const std::string&>() == detail::kTransientHoldCapability;
-      if (!known && !command.estop) throw std::invalid_argument("transient_hold capability is invalid");
-      command.transient_hold_capable = known;
-    }
     if (value.contains("critical_video_transient")) {
       const auto& flag = value.at("critical_video_transient");
       if (!flag.is_boolean() && !command.estop)
@@ -1809,8 +1797,8 @@ std::string_view to_string(SafetyState state) {
       return "STANDBY";
     case SafetyState::ControlActive:
       return "CONTROL_ACTIVE";
-    case SafetyState::Degraded:
-      return "DEGRADED";
+    case SafetyState::Hold:
+      return "HOLD";
     case SafetyState::TimeoutBrake:
       return "TIMEOUT_BRAKE";
     case SafetyState::Estop:
@@ -1862,7 +1850,7 @@ void SafetyStateMachine::tick(std::int64_t timestamp_ms) {
     if (state_ != SafetyState::TimeoutBrake) timeout_entered_ms_ = timestamp_ms;
     state_ = SafetyState::TimeoutBrake;
   } else if (elapsed >= degraded_timeout_ms_) {
-    state_ = SafetyState::Degraded;
+    state_ = SafetyState::Hold;
   }
 }
 
@@ -1875,7 +1863,7 @@ ControlOutput SafetyStateMachine::current_output(std::int64_t timestamp_ms) cons
         return {gear, steering, last_valid_command_->throttle, last_valid_command_->brake, false};
       }
       break;
-    case SafetyState::Degraded:
+    case SafetyState::Hold:
       return {gear, steering, 0.0, last_valid_command_ ? last_valid_command_->brake : 0.0, false};
     case SafetyState::TimeoutBrake:
       {
@@ -1918,7 +1906,7 @@ void SafetyStateMachine::enter_standby() {
 void SafetyStateMachine::mark_fault() { state_ = SafetyState::Fault; }
 
 void SafetyStateMachine::require_input_rearm() {
-  if (state_ == SafetyState::ControlActive) state_ = SafetyState::Degraded;
+  if (state_ == SafetyState::ControlActive) state_ = SafetyState::Hold;
 }
 
 double SafetyStateMachine::brake_for_timeout(std::int64_t timestamp_ms) const {
@@ -2100,35 +2088,43 @@ VehicleConfig load_vehicle_config(const std::filesystem::path& path) {
     throw std::runtime_error(
         "control.bridge_apply_timeout_ms must be 20..60000 and no greater than control_timeout_ms");
   }
-  if (const auto hold = control["transient_hold"]; hold && !hold.IsNull()) {
-    if (!hold.IsMap()) throw std::runtime_error("control.transient_hold must be a mapping");
-    // A misspelled key must not silently leave a safety parameter at its default.
-    static constexpr std::array<std::string_view, 7> known_keys{
-        "enabled", "max_hold_ms", "hold_brake", "resume_fresh_commands",
-        "budget_window_ms", "max_holds_per_window", "max_hold_time_per_window_ms"};
-    for (const auto& entry : hold) {
-      const auto key = entry.first.as<std::string>();
-      if (std::find(known_keys.begin(), known_keys.end(), key) == known_keys.end())
-        throw std::runtime_error("control.transient_hold." + key + " is not a known setting");
-    }
+  if (const auto hold = control["transient_hold"]) {
     auto& value = config.control.transient_hold;
-    value.enabled = optional<bool>(hold, "enabled", false);
-    value.max_hold_ms = optional<int>(hold, "max_hold_ms", 700);
-    value.hold_brake = optional<double>(hold, "hold_brake", 0.15);
-    value.resume_fresh_commands = optional<int>(hold, "resume_fresh_commands", 2);
-    value.budget_window_ms = optional<int>(hold, "budget_window_ms", 60000);
-    value.max_holds_per_window = optional<int>(hold, "max_holds_per_window", 6);
-    value.max_hold_time_per_window_ms = optional<int>(hold, "max_hold_time_per_window_ms", 3000);
-    if (value.enabled) {
-      try {
-        value.validate();
-      } catch (const std::invalid_argument& error) {
-        throw std::runtime_error(error.what());
+    if (hold.IsNull()) {
+      value.enabled = false;
+    } else {
+      if (!hold.IsMap()) throw std::runtime_error("control.transient_hold must be a mapping");
+      static constexpr std::array<std::string_view, 4> known_keys{
+          "enabled", "max_hold_ms", "hold_brake", "resume_fresh_commands"};
+      for (const auto& entry : hold) {
+        const auto key = entry.first.as<std::string>();
+        if (std::find(known_keys.begin(), known_keys.end(), key) == known_keys.end())
+          throw std::runtime_error("control.transient_hold." + key + " is not a known setting");
       }
-      if (config.control.degraded_timeout_ms + value.max_hold_ms + 100 > config.control.control_timeout_ms) {
-        throw std::runtime_error(
-            "control.transient_hold requires degraded_timeout_ms + max_hold_ms + 100 <= control_timeout_ms");
+      value.enabled = optional<bool>(hold, "enabled", true);
+      value.max_hold_ms = optional<int>(hold, "max_hold_ms", 700);
+      value.hold_brake = optional<double>(hold, "hold_brake", 0.15);
+      value.resume_fresh_commands = optional<int>(hold, "resume_fresh_commands", 2);
+      if (value.enabled) {
+        try {
+          value.validate();
+        } catch (const std::invalid_argument& error) {
+          throw std::runtime_error(error.what());
+        }
+        if (config.control.degraded_timeout_ms + value.max_hold_ms + 100 > config.control.control_timeout_ms) {
+          throw std::runtime_error(
+              "control.transient_hold requires degraded_timeout_ms + max_hold_ms + 100 <= control_timeout_ms");
+        }
       }
+    }
+  } else {
+    auto& value = config.control.transient_hold;
+    const int available_hold = config.control.control_timeout_ms - config.control.degraded_timeout_ms - 100;
+    if (available_hold >= 100) {
+      value.enabled = true;
+      value.max_hold_ms = std::min(700, available_hold);
+    } else {
+      value.enabled = false;
     }
   }
   const auto profile = control["timeout_action"]["deceleration_profile"];
@@ -3481,7 +3477,7 @@ ReceiveResult VehicleControlService::receive_command(const ControlCommand& comma
     // Advance the same watchdog here so fresh packets cannot bypass a hard
     // timeout merely because tick() has not been scheduled.
     evaluate_control_watchdog();
-    if (active_session_profile_ && safety_.state() == SafetyState::Degraded &&
+    if (active_session_profile_ && safety_.state() == SafetyState::Hold &&
         safety_.last_valid_receive_ms() && arrival_monotonic_ms - *safety_.last_valid_receive_ms() >=
             control_limits_.at("read_only_control_safety").at("degraded_timeout_ms").get<int>()) {
       if (transient_hold_enabled() && !control_braking_wait_)
@@ -3496,7 +3492,7 @@ ReceiveResult VehicleControlService::receive_command(const ControlCommand& comma
     const bool timing_violation = result.reason == "command_gap_exceeded";
     if (timing_violation && active_session_profile_ &&
         (safety_.state() == SafetyState::ControlActive ||
-         safety_.state() == SafetyState::Degraded)) {
+         safety_.state() == SafetyState::Hold)) {
       if (transient_hold_enabled() && !control_braking_wait_) {
         // Late commands are one more transient cause: hold instead of braking.
         handle_transient_action(transient_hold_.set_cause(detail::TransientCause::LateCommands, true, arrival_monotonic_ms),
@@ -3527,9 +3523,6 @@ ReceiveResult VehicleControlService::receive_command(const ControlCommand& comma
     return {false, "session_control_profile_required", std::nullopt, {}};
   }
   if (!effective.estop) {
-    // The driver declares the capability on every command; a vehicle that does
-    // not allow it, or a session that stops declaring it, keeps the legacy rules.
-    transient_hold_negotiated_ = effective.transient_hold_capable;
     const bool hold_mode = transient_hold_enabled();
     if (!hold_mode && transient_hold_.active()) {
       transient_hold_.reset();
@@ -3567,7 +3560,7 @@ ReceiveResult VehicleControlService::receive_command(const ControlCommand& comma
     }
   }
   if (!effective.estop && (control_braking_wait_ || timing_rearm_required_ ||
-      (safety_.state() == SafetyState::Degraded && !transient_hold_enabled())) &&
+      (safety_.state() == SafetyState::Hold && !transient_hold_enabled())) &&
       (effective.throttle > 1e-9 || std::abs(effective.steering) > 1e-9 ||
        (control_braking_wait_ && last_effective_command_ && effective.gear != last_effective_command_->gear))) {
     // Recovery is intentionally explicit: a command gap withdraws traction,
@@ -3784,7 +3777,7 @@ void VehicleControlService::tick(std::int64_t timestamp_ms) {
 }
 
 bool VehicleControlService::transient_hold_enabled() const {
-  return transient_hold_.config().enabled && transient_hold_negotiated_ && active_session_profile_.has_value();
+  return transient_hold_.config().enabled && active_session_profile_.has_value();
 }
 
 ControlRecoveryCause VehicleControlService::transient_recovery_cause() const {
@@ -3795,7 +3788,7 @@ ControlRecoveryCause VehicleControlService::transient_recovery_cause() const {
 }
 
 void VehicleControlService::record_transient_event(std::string_view event) {
-  auto details = transient_hold_.status(monotonic_clock_(), transient_hold_negotiated_);
+  auto details = transient_hold_.status(monotonic_clock_(), active_session_profile_.has_value());
   details["event"] = std::string(event);
   if (transient_hold_events_.size() >= 16) transient_hold_events_.pop_front();
   transient_hold_events_.push_back(std::move(details));
@@ -3809,7 +3802,7 @@ std::vector<Json> VehicleControlService::drain_transient_hold_events() {
 
 void VehicleControlService::apply_hold_output() {
   if (!hold_output_ || !active_session_profile_ || adapter_safe_stop_active_ ||
-      (safety_.state() != SafetyState::ControlActive && safety_.state() != SafetyState::Degraded)) return;
+      (safety_.state() != SafetyState::ControlActive && safety_.state() != SafetyState::Hold)) return;
   // The same non-latching output family as the recovery brake: it keeps the
   // handshake and profile, never refreshes the control watchdog, and the bridge
   // apply watchdog still sees a successful apply every tick.
@@ -3893,7 +3886,7 @@ void VehicleControlService::set_control_braking_wait(bool waiting, std::int64_t 
 
 void VehicleControlService::apply_recovery_brake(std::string_view gear_override) {
   if ((!control_braking_wait_ && !recovery_brake_hold_) || !active_session_profile_ || adapter_safe_stop_active_ ||
-      (safety_.state() != SafetyState::ControlActive && safety_.state() != SafetyState::Degraded)) return;
+      (safety_.state() != SafetyState::ControlActive && safety_.state() != SafetyState::Hold)) return;
   const auto gear = !gear_override.empty() ? std::string(gear_override)
       : last_effective_command_ ? last_effective_command_->gear : adapter_->read_telemetry().gear;
   // This is the existing non-latching safety output, not a synthetic received
@@ -3909,27 +3902,27 @@ void VehicleControlService::evaluate_control_watchdog() {
   // arriving, so the gap itself, measured from the last valid command, must have reached the threshold.
   const auto last_valid = safety_.last_valid_receive_ms();
   if (transient_hold_enabled() && !control_braking_wait_ && !transient_hold_.escalated() &&
-      safety_.state() == SafetyState::Degraded && last_valid && now - *last_valid >= degraded_timeout_ms_ &&
+      safety_.state() == SafetyState::Hold && last_valid && now - *last_valid >= degraded_timeout_ms_ &&
       handle_transient_action(transient_hold_.set_cause(detail::TransientCause::ControlGap, true, now),
           ControlRecoveryCause::ControlLink, 0))
     return;  // Escalation already re-entered this function through set_control_braking_wait.
-  if (safety_.state() == SafetyState::Degraded || safety_.state() == SafetyState::TimeoutBrake ||
+  if (safety_.state() == SafetyState::Hold || safety_.state() == SafetyState::TimeoutBrake ||
       safety_.state() == SafetyState::Estop || safety_.state() == SafetyState::Fault) {
     // Revoke software traction authority before touching the adapter. This
     // remains true even when the physical safe-stop call reports an error.
-    if (safety_.state() != SafetyState::Degraded) {
+    if (safety_.state() != SafetyState::Hold) {
       end_transient_hold(safety_.state() == SafetyState::TimeoutBrake ? "hard_timeout" : "safety_latched");
       clear_session_profile();
     }
     const bool adapter_owns_recoverable_stop =
         adapter_safe_stop_active_ &&
-        (safety_.state() == SafetyState::Degraded ||
+        (safety_.state() == SafetyState::Hold ||
          safety_.state() == SafetyState::TimeoutBrake);
     if (!adapter_owns_recoverable_stop) {
       VehicleStopContext stop_context{
           VehicleStopSource::SoftwareFault,
           VehicleStopReason::VcuStateFault};
-      if (safety_.state() == SafetyState::Degraded ||
+      if (safety_.state() == SafetyState::Hold ||
           safety_.state() == SafetyState::TimeoutBrake) {
         stop_context = {
             VehicleStopSource::Watchdog,
@@ -3939,13 +3932,13 @@ void VehicleControlService::evaluate_control_watchdog() {
             VehicleStopSource::DriverPage,
             VehicleStopReason::OperatorEstop};
       }
-      if (safety_.state() == SafetyState::Degraded &&
+      if (safety_.state() == SafetyState::Hold &&
           (control_braking_wait_ || recovery_brake_hold_)) {
         // Receive can reject old motion before its ordinary apply path runs.
         // Never pulse the previous command's brake value between recovery
         // safety outputs, including when rearm first enters DEGRADED.
         apply_recovery_brake();
-      } else if (safety_.state() == SafetyState::Degraded && transient_hold_enabled() &&
+      } else if (safety_.state() == SafetyState::Hold && transient_hold_enabled() &&
                  transient_hold_.active() && hold_output_) {
         apply_hold_output();
       } else {
@@ -4050,10 +4043,9 @@ Json VehicleControlService::control_timing(std::int64_t /*timestamp_ms*/) const 
           {"recovery_bad_sample_revision", recovery_bad_sample_revision_},
           {"recovery_brake_revision", recovery_brake_revision_},
           {"rearm_required", control_braking_wait_ || timing_rearm_required_ ||
-              (safety_.state() == SafetyState::Degraded && receiver_.consecutive_late_frame_limit() == 1 &&
+              (safety_.state() == SafetyState::Hold && receiver_.consecutive_late_frame_limit() == 1 &&
                !(transient_hold_enabled() && !transient_hold_.escalated()))},
-          {"transient_hold", transient_hold_.status(monotonic_clock_(),
-              transient_hold_negotiated_ && active_session_profile_.has_value())},
+          {"transient_hold", transient_hold_.status(monotonic_clock_(), active_session_profile_.has_value())},
           {"driver_critical_video_transient", driver_critical_video_transient_},
           {"vehicle_video_transient", vehicle_video_transient_},
           {"last_valid_control_age_ms", last_valid ? Json(std::max<std::int64_t>(0, monotonic_clock_() - *last_valid)) : Json(nullptr)},

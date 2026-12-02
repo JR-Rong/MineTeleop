@@ -158,7 +158,7 @@ for text in \
   '"soft_brake_request_active"' \
   '"soft_brake_applied_this_transition"' \
   'after.safe_stop_count > before->safe_stop_count' \
-  'state == SafetyState::ControlActive || state == SafetyState::Degraded' \
+  'state == SafetyState::ControlActive || state == SafetyState::Hold' \
   'readiness_observed_control_not_active' \
   'if (record_transition) sample_readiness()'; do
   if ! grep -F --quiet "$text" <<<"$recovery_transition_block"; then

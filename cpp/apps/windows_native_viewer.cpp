@@ -594,7 +594,7 @@ struct Window {
         const auto state = value.value("safety_state", "unknown");
         const bool braking = value.at("control_timing").value("control_braking_wait", true);
         if (state == "CONTROL_ACTIVE" && !braking) was_active = true;
-        const bool stopped = was_active && (braking || state == "DEGRADED" || state == "TIMEOUT_BRAKE" ||
+        const bool stopped = was_active && (braking || state == "HOLD" || state == "TIMEOUT_BRAKE" ||
                                             state == "ESTOP" || state == "FAULT");
         if (stopped && !stop_episode) ++safety_stop_episodes;
         stop_episode = stopped;
@@ -775,7 +775,7 @@ struct Window {
         const bool telemetry_fresh = detail::native_mock_input_fresh(telemetry_at_ms, authorization_observed_ms) && telemetry.is_object();
         const auto safety_state = telemetry_fresh ? telemetry.value("safety_state", "") : std::string{};
         const auto vehicle_state = safety_state == "ESTOP" ? L"急停锁存" : safety_state == "FAULT" ? L"故障" :
-            safety_state == "TIMEOUT_BRAKE" ? L"超时制动" : safety_state == "DEGRADED" ? L"降级" :
+            safety_state == "TIMEOUT_BRAKE" ? L"超时制动" : safety_state == "HOLD" ? L"保持" :
             safety_state == "CONTROL_ACTIVE" && !telemetry.value("braking_wait", true) ? L"控制正常" : L"等待或未知";
         const auto latest_result = native.value("vehicle_result_latency", Json(nullptr));
         std::wstring result_text = L"等待车端结果";
@@ -926,7 +926,6 @@ struct Window {
       if (mock_control && !config.signaling_url.starts_with("ws://127.0.0.1:"))
         throw std::runtime_error("mock control requires an isolated loopback signaling tunnel");
       config.receive_only = !mock_control;
-      config.disable_transient_hold = true;  // The mock client keeps the existing safety behavior.
       config.defer_control_bootstrap = mock_control;
       config.mock_idle_direct_reprobe = mock_control;
       config.max_time_sync_uncertainty_ms = vehicle.field_safety.max_time_sync_uncertainty_ms;

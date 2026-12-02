@@ -29,9 +29,6 @@ control:
     max_hold_ms: 700
     hold_brake: 0.15
     resume_fresh_commands: 2
-    budget_window_ms: 60000
-    max_holds_per_window: 6
-    max_hold_time_per_window_ms: 3000
   timeout_action:
     deceleration_profile:
       - after_ms: 0

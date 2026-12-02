@@ -138,7 +138,7 @@ void test_raw_sample_wire_false_and_wrong_type_are_not_promoted_to_health() {
 struct RecoveryProducers {
   NativeControlIntentStore input{150};
   detail::NativeControlAckRecovery ack;
-  detail::MediaSampleAnomalies video;
+  detail::NativeControlAckRecovery video;
   NativeControlIntent neutral;
   std::uint64_t ack_seq{1}, video_seq{1};
   std::int64_t input_received_ms{1};
@@ -147,7 +147,7 @@ struct RecoveryProducers {
     neutral.critical_video_sample_healthy = true;
     expect(input.update(neutral, input_received_ms).accepted, "producer neutral input failed");
     static_cast<void>(ack.note_ack_progress(1, ack_seq, 1, 5000));
-    expect(video.observe(video_seq, true), "producer video baseline failed");
+    static_cast<void>(video.note_ack_progress(1, video_seq, 1, 5000));
   }
   void bad_then_normal(int category, int bad_count) {
     for (int index = 0; index < bad_count; ++index) {
@@ -158,19 +158,19 @@ struct RecoveryProducers {
       } else if (category == 1) {
         static_cast<void>(ack.note_ack_progress(100 + index, ++ack_seq, 300, 5000));
       } else {
-        expect(video.observe(++video_seq, false), "new bad video was ignored");
+        static_cast<void>(video.note_ack_progress(100 + index, ++video_seq, 300, 5000));
       }
     }
     if (category == 0) {
       input_received_ms += 300;
       expect(input.update(neutral, input_received_ms, 1).accepted, "new normal refresh did not clear its category");
     } else if (category == 1) static_cast<void>(ack.note_ack_progress(200, ++ack_seq, 1, 5000));
-    else expect(video.observe(++video_seq, true), "normal video was ignored");
+    else static_cast<void>(video.note_ack_progress(200, ++video_seq, 1, 5000));
   }
   std::vector<ReadinessSampleRevision> revisions() {
     const auto latest_input = input.sample(input_received_ms);
     expect(latest_input.refresh_sample_healthy && ack.latest_sample_healthy() &&
-        video.consecutive() == 0,
+        video.latest_sample_healthy(),
         "fixture final snapshots were not actually normal");
     return {{"input", latest_input.refresh_bad_sample_revision, latest_input.refresh_brake_revision},
         {"ack", ack.bad_sample_revision(), ack.brake_sample_revision()},

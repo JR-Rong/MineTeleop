@@ -544,48 +544,36 @@ void test_transient_hold_configuration() {
   const std::string enable = "  transient_hold:\n    enabled: true\n";
 
   const auto defaults = mine_teleop::load_vehicle_config("configs/vehicle-agent.dev.yaml");
-  expect(!defaults.control.transient_hold.enabled &&
+  expect(defaults.control.transient_hold.enabled && defaults.control.transient_hold.max_hold_ms == 400 &&
              defaults.control.bridge_apply_timeout_ms == defaults.control.control_timeout_ms,
-         "missing transient_hold must be disabled and the bridge timeout must default to control_timeout_ms");
+         "default unified HOLD must be enabled and clamped to fit control_timeout_ms");
 
   const auto enabled = load("1200", "  bridge_apply_timeout_ms: 800\n" + enable, "transient-ok");
   expect(enabled.control.transient_hold.enabled && enabled.control.transient_hold.max_hold_ms == 700 &&
              enabled.control.transient_hold.resume_fresh_commands == 2 &&
-             enabled.control.transient_hold.budget_window_ms == 60000 &&
-             enabled.control.transient_hold.max_holds_per_window == 6 &&
-             enabled.control.transient_hold.max_hold_time_per_window_ms == 3000 &&
              enabled.control.bridge_apply_timeout_ms == 800 && enabled.control.control_timeout_ms == 1200,
          "transient_hold defaults or bridge timeout not loaded");
   expect_near(enabled.control.transient_hold.hold_brake, 0.15, 1e-12, "default hold brake changed");
 
   const auto explicit_values = load("1200",
       "  transient_hold:\n    enabled: true\n    max_hold_ms: 500\n    hold_brake: 0.2\n"
-      "    resume_fresh_commands: 3\n    budget_window_ms: 30000\n    max_holds_per_window: 4\n"
-      "    max_hold_time_per_window_ms: 2000\n", "transient-explicit");
+      "    resume_fresh_commands: 3\n", "transient-explicit");
   const auto& explicit_hold = explicit_values.control.transient_hold;
-  expect(explicit_hold.max_hold_ms == 500 && explicit_hold.resume_fresh_commands == 3 &&
-             explicit_hold.budget_window_ms == 30000 && explicit_hold.max_holds_per_window == 4 &&
-             explicit_hold.max_hold_time_per_window_ms == 2000,
+  expect(explicit_hold.max_hold_ms == 500 && explicit_hold.resume_fresh_commands == 3,
          "explicit transient_hold values were not loaded");
   expect_near(explicit_hold.hold_brake, 0.2, 1e-12, "explicit hold brake not loaded");
-  // Absent bridge_apply_timeout_ms follows control_timeout_ms, so a hold-enabled
-  // vehicle without the key keeps its bridge watchdog at the longer window.
   expect(explicit_values.control.bridge_apply_timeout_ms == 1200, "bridge timeout did not follow control_timeout_ms");
 
-  // degraded (300) + max_hold (700) + 100 ms margin must fit inside the hard watchdog.
   static_cast<void>(load("1100", enable, "transient-boundary-ok"));
   rejects("1099", enable, "transient-boundary", "hold window one millisecond past the hard watchdog was accepted");
   rejects("800", enable, "transient-too-long", "hold window longer than the hard watchdog allows was accepted");
-  static_cast<void>(load("800", "", "transient-disabled-800"));  // Disabled hold keeps the legacy 800 ms watchdog.
+  static_cast<void>(load("800", "", "transient-auto-clamped-800"));
 
   const std::pair<const char*, const char*> bad_fields[]{
       {"max_hold_ms: 99", "max_hold_ms below 100"}, {"max_hold_ms: 1501", "max_hold_ms above 1500"},
       {"hold_brake: 0.4", "hold_brake above 0.3"}, {"hold_brake: -0.1", "negative hold_brake"},
       {"resume_fresh_commands: 0", "zero fresh commands"}, {"resume_fresh_commands: 6", "six fresh commands"},
-      {"budget_window_ms: 9999", "budget window below 10 s"}, {"budget_window_ms: 600001", "budget window above 600 s"},
-      {"max_holds_per_window: 0", "zero holds per window"}, {"max_holds_per_window: 101", "101 holds per window"},
-      {"max_hold_time_per_window_ms: 99", "hold time budget below 100 ms"},
-      {"max_hold_time_per_window_ms: 70000", "hold time budget beyond the window"}};
+      {"budget_window_ms: 60000", "removed budget_window_ms key"}};
   for (const auto& [line, label] : bad_fields)
     rejects("2000", enable + "    " + line + "\n", "transient-bad-field", std::string(label) + " was accepted");
 
@@ -1992,52 +1980,36 @@ void test_control_command_json_round_trip_and_validation() {
 
 void test_transient_hold_command_fields() {
   auto value = command(1, 1000);
-  value.transient_hold_capable = true;
   value.critical_video_ready = false;
   value.critical_video_transient = true;
   const auto json = value.to_json();
-  expect(json.at("transient_hold") == "transient-hold-v1" && json.at("critical_video_transient") == true,
-         "transient hold fields not serialized");
+  expect(!json.contains("transient_hold") && json.at("critical_video_transient") == true,
+         "critical_video_transient field not serialized");
   const auto parsed = ControlCommand::from_json(json);
-  expect(parsed.transient_hold_capable && parsed.critical_video_transient, "transient hold fields not parsed");
+  expect(parsed.critical_video_transient, "critical_video_transient not parsed");
 
-  auto legacy = command(2, 1000).to_json();
-  expect(!legacy.contains("transient_hold") && !legacy.contains("critical_video_transient"),
-         "legacy command gained new keys");
-  expect(!ControlCommand::from_json(legacy).transient_hold_capable, "legacy command negotiated hold");
-  // Capable but with healthy video: the marker is present, the transient flag is explicit false.
-  auto capable = command(3, 1000);
-  capable.transient_hold_capable = true;
-  const auto capable_json = capable.to_json();
-  expect(capable_json.at("transient_hold") == "transient-hold-v1" && capable_json.at("critical_video_transient") == false,
-         "capable command with healthy video serialized the wrong transient flag");
+  auto healthy = command(2, 1000).to_json();
+  expect(!healthy.contains("transient_hold") && !healthy.contains("critical_video_transient"),
+         "healthy command gained extra keys");
 
   const auto rejects = [&](const std::function<void(mine_teleop::Json&)>& change, std::string_view message) {
     auto broken = json;
     change(broken);
     expect_throws([&] { static_cast<void>(ControlCommand::from_json(broken)); }, message);
   };
-  rejects([](mine_teleop::Json& body) { body["transient_hold"] = "transient-hold-v2"; }, "unknown capability accepted");
-  rejects([](mine_teleop::Json& body) { body["transient_hold"] = true; }, "non-string capability accepted");
   rejects([](mine_teleop::Json& body) { body["critical_video_transient"] = "yes"; }, "non-boolean transient video flag accepted");
   rejects([](mine_teleop::Json& body) { body["critical_video_ready"] = true; },
           "transient video flag accepted while video was ready");
-  rejects([](mine_teleop::Json& body) { body.erase("transient_hold"); },
-          "transient video flag accepted without the hold capability");
 
   auto direct = value;
   direct.critical_video_ready = true;
   expect_throws([&] { direct.validate(); }, "validate accepted a transient video flag with ready video");
 
-  // A verified ESTOP never depends on the optional hold schema: unknown or
-  // contradictory hold fields are ignored instead of rejecting the stop.
   auto stop = json;
   stop["estop"] = true;
-  stop["transient_hold"] = "transient-hold-v2";
   stop["critical_video_ready"] = true;
   const auto parsed_stop = ControlCommand::from_json(stop);
-  expect(parsed_stop.estop && !parsed_stop.transient_hold_capable && !parsed_stop.critical_video_transient,
-         "estop kept unverified hold fields");
+  expect(parsed_stop.estop && !parsed_stop.critical_video_transient, "estop kept transient video flag");
   auto direct_stop = direct;
   direct_stop.estop = true;
   direct_stop.validate();
@@ -2408,7 +2380,7 @@ void test_safety_timeout_profile_and_estop_latch() {
   auto value = command(1, 0);
   safety.on_valid_command(value, 0);
   safety.tick(300);
-  expect(safety.state() == mine_teleop::SafetyState::Degraded, "degraded state not entered");
+  expect(safety.state() == mine_teleop::SafetyState::Hold, "degraded state not entered");
   safety.tick(800);
   expect(safety.state() == mine_teleop::SafetyState::TimeoutBrake, "timeout state not entered");
   expect_near(safety.current_output(800).brake, 0.3, 1e-9, "initial timeout brake mismatch");
@@ -2803,7 +2775,7 @@ void test_control_service_commits_only_successfully_applied_commands() {
 
     service.tick(300);
     expect(
-        service.safety_state() == mine_teleop::SafetyState::Degraded,
+        service.safety_state() == mine_teleop::SafetyState::Hold,
         "failed adapter application refreshed the outer safety watchdog");
     expect(
         adapter_view->last_safe_output.gear == "D",
@@ -2881,7 +2853,7 @@ void test_control_watchdog_and_telemetry_ignore_utc_anchor_steps() {
   monotonic_ms = 1859;
   service.tick(90000);
   const auto timing = service.control_timing(90000);
-  expect(service.safety_state() == mine_teleop::SafetyState::Degraded &&
+  expect(service.safety_state() == mine_teleop::SafetyState::Hold &&
       timing.at("last_valid_control_age_ms") == 799 && timing.at("timer_domain") == "steady_clock",
       "UTC jump changed steady_clock watchdog age");
   monotonic_ms = 1840;
@@ -2927,6 +2899,7 @@ void test_control_service_reports_safe_stop_output_after_timeout() {
 
 void test_control_service_recovers_from_degraded_command_gap_without_profile_reapply() {
   auto config = mine_teleop::load_vehicle_config("configs/vehicle-agent.dev.yaml");
+  config.control.transient_hold.enabled = false;
   auto adapter = std::make_unique<mine_teleop::MockVehicleAdapter>();
   auto* adapter_view = adapter.get();
   mine_teleop::test::LogicalTimeControlService service(
@@ -2937,7 +2910,7 @@ void test_control_service_recovers_from_degraded_command_gap_without_profile_rea
 
   service.tick(300);
   expect(
-      service.safety_state() == mine_teleop::SafetyState::Degraded,
+      service.safety_state() == mine_teleop::SafetyState::Hold,
       "service did not enter the recoverable degraded state");
   expect(
       service.session_control_profile().at("active").get<bool>(),
@@ -2998,7 +2971,7 @@ void test_control_service_receive_path_cannot_bypass_hard_timeout() {
 
   service.tick(300);
   expect(
-      service.safety_state() == mine_teleop::SafetyState::Degraded,
+      service.safety_state() == mine_teleop::SafetyState::Hold,
       "service did not enter degraded before receive-path timeout test");
 
   const auto gap_rearm = service.receive_command(command(2, 810), 810);
@@ -3022,6 +2995,7 @@ void test_control_service_receive_path_cannot_bypass_hard_timeout() {
 
 void test_held_forward_and_left_rearm_after_control_gap() {
   auto config = mine_teleop::load_vehicle_config("configs/vehicle-agent.dev.yaml");
+  config.control.transient_hold.enabled = false;
   auto adapter = std::make_unique<AdapterOwnedSafeStopAdapter>();
   auto* view = adapter.get();
   mine_teleop::test::LogicalTimeControlService service(
@@ -3572,6 +3546,7 @@ void test_timeout_profile_revocation_preserves_watchdog_stop() {
 
 void test_control_service_preserves_physical_brake_across_degraded_timeout() {
   auto config = mine_teleop::load_vehicle_config("configs/vehicle-agent.dev.yaml");
+  config.control.transient_hold.enabled = false;
   config.field_safety.max_brake_pressure_bar = 100.0;
   {
     auto adapter = std::make_unique<AdapterOwnedSafeStopAdapter>();
@@ -3595,7 +3570,7 @@ void test_control_service_preserves_physical_brake_across_degraded_timeout() {
 
     service.tick(300);
     expect(
-        service.safety_state() == mine_teleop::SafetyState::Degraded,
+        service.safety_state() == mine_teleop::SafetyState::Hold,
         "service did not enter Degraded for brake-unit preservation test");
     expect_near(
         adapter_view->last_safe_output.brake,
@@ -3685,7 +3660,7 @@ void test_control_service_defers_to_adapter_owned_safe_stop_until_fresh_handshak
   service.tick(350);
   adapter_view->handshake_status_throws = false;
   expect(
-      service.safety_state() == mine_teleop::SafetyState::Degraded,
+      service.safety_state() == mine_teleop::SafetyState::Hold,
       "outer safety state did not survive an unreadable adapter interlock");
   adapter_view->set_safe_stop(false, false, true);
   service.tick(900);

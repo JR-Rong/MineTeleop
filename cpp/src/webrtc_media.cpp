@@ -156,7 +156,7 @@ bool camera_encoded_frame_fresh(std::int64_t last_encoded_ms, std::int64_t now_m
 
 NeutralHeartbeatGate neutral_heartbeat_gate(
     SafetyState state, bool braking_wait, std::int64_t native_gap_ms, int degraded_timeout_ms) {
-  if (state != SafetyState::ControlActive && !(braking_wait && state == SafetyState::Degraded))
+  if (state != SafetyState::ControlActive && !(braking_wait && state == SafetyState::Hold))
     return NeutralHeartbeatGate::InactiveState;
   if (native_gap_ms < 0 || (!braking_wait && native_gap_ms >= degraded_timeout_ms))
     return NeutralHeartbeatGate::NativeGap;
@@ -1248,12 +1248,8 @@ struct VehicleMediaRuntime::Impl {
          {"type", "offer"},
          {"control_transport_capability", self->signaling.transport_mac_key().size() >= 32 ? detail::kControlTransportCapability : std::string_view{}},
          {"isolated_mock_bench_capability", self->isolated_mock_bench_attested() ? detail::kIsolatedMockBenchCapability : std::string_view{}},
-         {"transient_hold_capability", self->config.control.transient_hold.enabled ? detail::kTransientHoldCapability : std::string_view{}},
-         {"transient_hold", self->config.control.transient_hold.enabled
-             ? Json{{"control_tolerance_ms", self->config.control.degraded_timeout_ms + self->config.control.transient_hold.max_hold_ms},
-                    {"video_tolerance_ms", self->config.runtime.critical_camera_stale_brake_ms + self->config.control.transient_hold.max_hold_ms},
-                    {"max_hold_ms", self->config.control.transient_hold.max_hold_ms}}
-             : Json(nullptr)},
+         {"control_tolerance_ms", self->config.control.transient_hold.enabled ? (self->config.control.degraded_timeout_ms + self->config.control.transient_hold.max_hold_ms) : 0},
+
          {"emergency_stop_capability", self->config.runtime.experimental_direct_authority_max_ms > 0 && self->signaling.transport_mac_key().size() >= 32 ? detail::kEmergencyStopCapability : std::string_view{}},
          {"feedback_transport_capability", self->config.runtime.experimental_direct_authority_max_ms > 0 && self->signaling.transport_mac_key().size() >= 32 ? detail::kFeedbackTransportCapability : std::string_view{}},
          {"sdp", text == nullptr ? "" : text},
@@ -1548,7 +1544,7 @@ struct VehicleMediaRuntime::Impl {
         std::lock_guard lock(control_mutex);
         if (transport != ControlMessageTransport::DataChannel && !control_transport_fence.negotiated() && !direct_authority.valid(steady_now_ms())) { ++rejected_control_commands; return; }
         if (transport == ControlMessageTransport::DataChannel && control_channel != channel) return;
-        if (config.runtime.experimental_direct_authority_max_ms > 0 &&
+        if (config.runtime.experimental_direct_authority_max_ms > 0 && direct_authority.configured() &&
             (transport == ControlMessageTransport::DataChannel || !direct_authority.valid(steady_now_ms()))) {
           ++rejected_control_commands; return; // Parameter changes require a live authenticated cloud delivery.
         }
@@ -1594,7 +1590,7 @@ struct VehicleMediaRuntime::Impl {
           send_vcu_handshake_status_locked("driver_not_connected");
           return;
         }
-        if (action == "connect" && config.runtime.experimental_direct_authority_max_ms > 0 &&
+        if (action == "connect" && config.runtime.experimental_direct_authority_max_ms > 0 && direct_authority.configured() &&
             (transport == ControlMessageTransport::DataChannel || !direct_authority.valid(steady_now_ms()))) {
           ++rejected_control_commands; send_vcu_handshake_status_locked("authority_cloud_delivery_required"); return;
         }
@@ -1934,8 +1930,8 @@ struct VehicleMediaRuntime::Impl {
         if (stop.action != detail::EmergencyStopReceiver::Action::ApplyOnce) { ++rejected_control_commands; result_message["reason"] = stop.reason; return; }
         emergency_reserved = verified_stop_only = true;
       }
-      if (!command.estop && config.runtime.experimental_direct_authority_max_ms > 0 &&
-          (!direct_authority.configured() || !direct_authority.allows(message.value("direct_authority", Json(nullptr)), steady_now_ms()))) {
+      if (!command.estop && config.runtime.experimental_direct_authority_max_ms > 0 && direct_authority.configured() &&
+          !direct_authority.allows(message.value("direct_authority", Json(nullptr)), steady_now_ms())) {
         ++rejected_control_commands; result_message["reason"] = "direct_authority_unavailable"; return;
       }
       if (message.contains("control_transport") || message.contains("feedback_request") || control_transport_fence.negotiated()) {
@@ -2868,12 +2864,12 @@ struct VehicleMediaRuntime::Impl {
     // Media-only deployments still refresh their capture timestamp clock.
     time_sync_worker = std::jthread([this](std::stop_token token) { time_sync_loop(token); });
     if (!config.runtime.control_enabled) return;
-    if (config.runtime.experimental_direct_authority_max_ms > 0) {
+    if (config.runtime.experimental_direct_authority_max_ms > 0 && !signaling.direct_authority_configuration().is_null()) {
       const auto& authority = signaling.direct_authority_configuration();
       if (!authority.is_object() || authority.value("protocol", "") != detail::kDirectAuthorityCapability ||
           authority.at("maximum_duration_ms").get<int>() > config.runtime.experimental_direct_authority_max_ms ||
-          config.runtime.experimental_direct_authority_max_ms > config.control.control_timeout_ms)
-        throw std::invalid_argument("experimental direct authority capability/budget mismatch");
+          config.runtime.experimental_direct_authority_max_ms > detail::kMaxDirectAuthorityLeaseMs)
+        throw std::invalid_argument("direct authority capability/budget mismatch");
       signaling.bound_direct_session_requests(authority.at("maximum_duration_ms").get<int>());
       direct_authority.configure(authority.at("issuer").get<std::string>(), config.vehicle_id, signaling.driver_id(), signaling.session_id(),
           authority.at("connection_generation").get<std::uint64_t>(), authority.at("maximum_duration_ms").get<int>());
@@ -2961,11 +2957,9 @@ struct VehicleMediaRuntime::Impl {
           next_attempt_ms = steady_now_ms() + duration / 3;
           const auto response = signaling.renew_direct_authority(nonce, config.runtime.experimental_direct_authority_max_ms, retired_epoch);
           const auto control_lease_expiry = detail::direct_authority_control_lease_expiry(response);
-          const auto clock = signaling.time_sync_status();
           std::lock_guard lock(control_mutex);
           const auto revision = direct_authority.rearm_revision();
-          const bool accepted = clock.acceptable(config.field_safety.max_time_sync_uncertainty_ms) &&
-              direct_authority.accept_authenticated_cloud(response, steady_now_ms(), signaling.now_ms(), clock.uncertainty_ms);
+          const bool accepted = direct_authority.accept_authenticated_cloud(response, steady_now_ms());
           if (accepted) { signaling.observe_lease(control_lease_expiry); next_attempt_ms = 0; }
           // A delayed or conservatively expired response grants nothing. The
           // next authenticated request retires the observed expired epoch;
@@ -3290,7 +3284,6 @@ struct VehicleMediaRuntime::Impl {
       return !lane->camera.critical_for_control ||
           (!lane->disabled.load() && !lane->camera_faulted.load() && lane->send_freshness &&
            !lane->send_freshness->invalid_sample_blocked.load() &&
-           lane->send_freshness->consecutive_anomalies.load() < 3 &&
            camera_encoded_frame_fresh(lane->send_freshness->last_fresh_frame_ms.load(),
                steady_now_ms(), lane->send_freshness->max_age_ms.load()));
     });
@@ -3341,20 +3334,10 @@ struct VehicleMediaRuntime::Impl {
             {"encoded_queue_backpressure_count", lane->encoded_queue_backpressure.load()},
           {"send_freshness_scope", "capture_pts_to_send_queue_source_monotonic_not_network_delivery"},
           {"fresh_send_frames", lane->send_freshness == nullptr ? 0 : lane->send_freshness->fresh_frames.load()},
-          {"send_waiting_idr", lane->send_freshness != nullptr && lane->send_freshness->blocked.load()},
-          {"send_consecutive_anomalies", lane->send_freshness == nullptr ? 0 : lane->send_freshness->consecutive_anomalies.load()},
+          {"send_blocked", lane->send_freshness != nullptr && lane->send_freshness->blocked.load()},
           {"send_invalid_sample_blocked", lane->send_freshness != nullptr && lane->send_freshness->invalid_sample_blocked.load()},
-          {"send_last_sample_id_ns", lane->send_freshness == nullptr || !GST_CLOCK_TIME_IS_VALID(lane->send_freshness->last_sample_id_ns.load())
-              ? Json(nullptr) : Json(lane->send_freshness->last_sample_id_ns.load())},
           {"send_stale_access_units_dropped", lane->send_freshness == nullptr ? 0 : lane->send_freshness->dropped_stale.load()},
           {"send_invalid_access_units_dropped", lane->send_freshness == nullptr ? 0 : lane->send_freshness->dropped_invalid.load()},
-          {"send_dependent_access_units_dropped", lane->send_freshness == nullptr ? 0 : lane->send_freshness->dropped_waiting_idr.load()},
-          {"send_key_unit_requests", lane->send_freshness == nullptr ? 0 : lane->send_freshness->key_unit_requests.load()},
-          {"send_key_unit_request_failures", lane->send_freshness == nullptr ? 0 : lane->send_freshness->key_unit_request_failures.load()},
-          {"send_idr_recoveries", lane->send_freshness == nullptr ? 0 : lane->send_freshness->idr_recoveries.load()},
-          {"send_idr_recovery_timeouts", lane->send_freshness == nullptr ? 0 : lane->send_freshness->idr_recovery_timeouts.load()},
-          {"send_idr_recovery_last_ms", lane->send_freshness == nullptr ? 0 : lane->send_freshness->idr_recovery_last_ms.load()},
-          {"send_idr_recovery_max_ms", lane->send_freshness == nullptr ? 0 : lane->send_freshness->idr_recovery_max_ms.load()},
           {"last_forwarded_frame_age_ms", lane->send_freshness == nullptr ? Json(nullptr) : Json(lane->send_freshness->last_forwarded_age_ms.load())},
             {"failure_count", lane->failure_count.load()}, {"camera_faulted", lane->camera_faulted.load()},
             {"disabled", lane->disabled.load()}});
@@ -3384,7 +3367,7 @@ struct VehicleMediaRuntime::Impl {
           const bool profile_active = control_service->session_control_profile().value("active", false);
           const auto timing = control_service->control_timing(signaling.now_ms());
           soft_brake_request_active = profile_active && after.opened &&
-              (state == SafetyState::ControlActive || state == SafetyState::Degraded) &&
+              (state == SafetyState::ControlActive || state == SafetyState::Hold) &&
               (waiting || timing.value("recovery_brake_hold", false));
           soft_brake_applied_this_transition = soft_brake_request_active &&
               after.safe_stop_count > before->safe_stop_count;
@@ -3479,26 +3462,20 @@ struct VehicleMediaRuntime::Impl {
     std::vector<ReadinessSampleRevision> revisions;
     for (const auto& lane : lanes) {
       if (!lane->camera.critical_for_control || !lane->send_freshness) continue;
-      if (hold_mode) {
-        const auto fault = lane->send_freshness->invalid_brake_revision.load();
-        revisions.push_back({"video:" + lane->camera.id, fault, fault});
-      } else {
-        revisions.push_back({"video:" + lane->camera.id,
-            lane->send_freshness->bad_sample_revision.load(), lane->send_freshness->brake_sample_revision.load()});
-      }
+      const auto fault = lane->send_freshness->invalid_brake_revision.load();
+      revisions.push_back({"video:" + lane->camera.id, fault, fault});
     }
     bool vehicle_video_stale = false;
     for (const auto& lane : lanes) {
       if (!lane->camera.critical_for_control) continue;
       if (lane->send_freshness) lane->send_freshness->max_age_ms = stale_brake_ms;
       const bool has_freshness = lane->send_freshness != nullptr;
-      const unsigned anomalies = has_freshness ? lane->send_freshness->consecutive_anomalies.load() : 0U;
       const bool awaiting_recovery = (was_waiting || vehicle_video_hold_active) && has_freshness &&
           lane->send_freshness->fresh_frames.load() < lane->video_wait_encoded_baseline.load() + 3;
       const auto lane_state = detail::classify_vehicle_video_lane(lane->disabled.load(), lane->camera_faulted.load(),
           has_freshness, has_freshness && lane->send_freshness->invalid_sample_blocked.load(),
           has_freshness && camera_encoded_frame_fresh(lane->send_freshness->last_fresh_frame_ms.load(), now_ms, stale_brake_ms),
-          detail::effective_lane_anomalies(anomalies, hold_mode, was_waiting), awaiting_recovery);
+          awaiting_recovery);
       if (detail::vehicle_video_lane_blocks_control(lane_state, hold_mode)) {
         ready = false;
         failed_lane = lane.get();
@@ -4194,7 +4171,6 @@ struct VehicleMediaRuntime::Impl {
         ++static_cast<Lane*>(data)->encoded_queue_backpressure;
       }), lane.get());
       lane->send_freshness = std::make_unique<detail::EncodedSendFreshness>(
-          candidate.codec == VideoCodec::H265 ? detail::AccessUnitCodec::H265 : detail::AccessUnitCodec::H264,
           static_cast<std::uint64_t>(config.runtime.critical_camera_stale_brake_ms));
       auto* send_src = gst_element_get_static_pad(lane->send_queue, "src");
       detail::attach_encoded_send_freshness(send_src, *lane->send_freshness);
@@ -4888,20 +4864,10 @@ struct VehicleMediaRuntime::Impl {
           {"encoded_queue_backpressure_count", lane->encoded_queue_backpressure.load()},
           {"send_freshness_scope", "capture_pts_to_send_queue_source_monotonic_not_network_delivery"},
           {"fresh_send_frames", lane->send_freshness == nullptr ? 0 : lane->send_freshness->fresh_frames.load()},
-          {"send_waiting_idr", lane->send_freshness != nullptr && lane->send_freshness->blocked.load()},
-          {"send_consecutive_anomalies", lane->send_freshness == nullptr ? 0 : lane->send_freshness->consecutive_anomalies.load()},
+          {"send_blocked", lane->send_freshness != nullptr && lane->send_freshness->blocked.load()},
           {"send_invalid_sample_blocked", lane->send_freshness != nullptr && lane->send_freshness->invalid_sample_blocked.load()},
-          {"send_last_sample_id_ns", lane->send_freshness == nullptr || !GST_CLOCK_TIME_IS_VALID(lane->send_freshness->last_sample_id_ns.load())
-              ? Json(nullptr) : Json(lane->send_freshness->last_sample_id_ns.load())},
           {"send_stale_access_units_dropped", lane->send_freshness == nullptr ? 0 : lane->send_freshness->dropped_stale.load()},
           {"send_invalid_access_units_dropped", lane->send_freshness == nullptr ? 0 : lane->send_freshness->dropped_invalid.load()},
-          {"send_dependent_access_units_dropped", lane->send_freshness == nullptr ? 0 : lane->send_freshness->dropped_waiting_idr.load()},
-          {"send_key_unit_requests", lane->send_freshness == nullptr ? 0 : lane->send_freshness->key_unit_requests.load()},
-          {"send_key_unit_request_failures", lane->send_freshness == nullptr ? 0 : lane->send_freshness->key_unit_request_failures.load()},
-          {"send_idr_recoveries", lane->send_freshness == nullptr ? 0 : lane->send_freshness->idr_recoveries.load()},
-          {"send_idr_recovery_timeouts", lane->send_freshness == nullptr ? 0 : lane->send_freshness->idr_recovery_timeouts.load()},
-          {"send_idr_recovery_last_ms", lane->send_freshness == nullptr ? 0 : lane->send_freshness->idr_recovery_last_ms.load()},
-          {"send_idr_recovery_max_ms", lane->send_freshness == nullptr ? 0 : lane->send_freshness->idr_recovery_max_ms.load()},
           {"last_forwarded_frame_age_ms", lane->send_freshness == nullptr ? Json(nullptr) : Json(lane->send_freshness->last_forwarded_age_ms.load())},
           {"failure_count", lane->failure_count.load()},
           {"reopen_count", lane->reopen_count.load()},
@@ -4912,7 +4878,6 @@ struct VehicleMediaRuntime::Impl {
                                                  static_cast<double>(lane->encode_latency_samples.load())},
           {"capture_to_encoded_max_ms", lane->encode_latency_max_ms.load()},
           {"capture_to_encoded_distribution", lane->capture_to_encoded_latency.json()},
-          {"send_idr_recovery_distribution", lane->send_freshness == nullptr ? Json(nullptr) : lane->send_freshness->idr_recovery_latency.json()},
           {"capture_to_encoded_valid", lane->encode_latency_current_valid.load()},
           {"capture_to_encoded_samples", lane->encode_latency_samples.load()},
           {"capture_to_encoded_invalid_samples", lane->encode_latency_invalid_samples.load()},

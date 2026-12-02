@@ -1126,7 +1126,7 @@
     const timing = telemetry.control_timing || {};
     const waiting = timing.control_braking_wait === true;
     const holding = timing.recovery_brake_hold === true;
-    const delayed = telemetry.safety_state === 'DEGRADED';
+    const delayed = telemetry.safety_state === 'HOLD' || telemetry.safety_state === 'DEGRADED';
     const transientHold = Boolean(timing.transient_hold && timing.transient_hold.active === true);
     if (!waiting && !holding && !delayed && !transientHold) return hidden;
     const cause = waiting || holding ? String(timing.control_recovery_cause || '') : 'control_delay';
@@ -1189,29 +1189,22 @@
       phase = 'await_fresh_input'; reason = '等待新的驾驶操作，制动保持';
       nextStep = '释放旧方向输入、归零后重新按下；持续制动可保持';
     }
-    // A budget escalation means the link keeps dropping: say so instead of showing a bare wait.
-    const holdLast = hold && hold.last && typeof hold.last === 'object' ? hold.last : null;
-    const unstable = waiting && holdLast && holdLast.outcome === 'escalated' &&
-      ['budget_count_exceeded', 'budget_time_exceeded'].includes(holdLast.escalation_reason);
-    const holds = Number.isInteger(hold && hold.holds_in_window) ? hold.holds_in_window : '多';
-    const prefix = unstable ? `链路不稳定（1 分钟内保持 ${holds} 次）· ` : '';
-    return {visible: true, phase, causes, reason, nextStep, text: `${prefix}当前阻挡：${reason} · 下一步：${nextStep}`};
+    return {visible: true, phase, causes, reason, nextStep, text: `当前阻挡：${reason} · 下一步：${nextStep}`};
   }
 
-  // Monitoring row for the vehicle-led transient hold. Display only.
+  // Monitoring row for the unified HOLD state. Display only.
   function transientHoldPresentation(runtime, telemetry) {
-    const negotiated = Boolean(runtime && runtime.native_control && runtime.native_control.transient_hold &&
-      runtime.native_control.transient_hold.negotiated === true);
-    if (!negotiated) return {text: '未启用', level: ''};
     const hold = telemetry && telemetry.control_timing && telemetry.control_timing.transient_hold;
+    if (hold && hold.enabled === false) return {text: '未启用', level: ''};
     if (!hold || typeof hold !== 'object') return {text: '已启用，等待车端状态', level: ''};
     if (hold.active === true) return {text: '保持中', level: 'warn'};
-    const count = Number.isInteger(hold.holds_in_window) ? hold.holds_in_window : 0;
     const last = hold.last && typeof hold.last === 'object' ? hold.last : null;
     const duration = last && Number.isFinite(last.duration_ms) ? Math.round(last.duration_ms) : null;
     const outcome = last ? (last.outcome === 'resumed' ? '已自动恢复' : last.outcome === 'escalated' ? '已升级为制动等待' : '') : '';
-    const tail = last && duration !== null && outcome ? ` · 最近 ${duration} ms ${outcome}` : '';
-    return {text: `1 分钟内 ${count} 次${tail}`, level: last && last.outcome === 'escalated' ? 'critical' : 'ok'};
+    if (last && duration !== null && outcome) {
+      return {text: `待命 · 最近 ${duration} ms ${outcome}`, level: last.outcome === 'escalated' ? 'critical' : 'ok'};
+    }
+    return {text: '待命', level: 'ok'};
   }
 
   function deriveControlCommandRejection(issueCodeValue) {

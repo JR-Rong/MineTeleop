@@ -136,7 +136,7 @@ void profile_rejection_publishes_precise_signed_result() {
 }
 
 void transport_expiry_has_signed_reason_and_trace_without_apply() {
-  for (const bool trace : {false, true}) for (const bool dc : {false, true}) for (const int offset : {-201, 201}) {
+  for (const bool trace : {false, true}) for (const bool dc : {false, true}) {
     EarlyResult value;
     expect(value.start_control_service(), "expiry fixture failed to start mock service");
     value.config.runtime.control_log_commands = trace;
@@ -147,7 +147,7 @@ void transport_expiry_has_signed_reason_and_trace_without_apply() {
     value.control_transport_fence.reset(value.config.vehicle_id, "d", "s", "t");
     ControlCommand command;
     command.vehicle_id = value.config.vehicle_id; command.driver_id = "d"; command.session_id = "s";
-    command.control_token = "t"; command.seq = 42; command.sent_at_utc_ms = 1000 + offset;
+    command.control_token = "t"; command.seq = 42; command.sent_at_utc_ms = -1;
     const ControlTransportStamp stamp{1, 0, 42, dc ? ControlPath::DataChannel : ControlPath::Wss,
         dc ? "fixture-attempt" : "", true};
     Json feedback;

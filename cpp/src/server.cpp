@@ -1367,7 +1367,7 @@ function diagnoseVcuHandshake(channelOpen){
   return{level:stateName==='ready'?'ok':'warn',text:stages[stateName]||`VCU 状态无法识别：${stateName}。`};
 }
 function renderVcuHandshake(){const labels={unavailable:'等待车端状态',unsupported:'当前适配器不支持 VCU 握手',closed:'车端适配器已关闭',standby:'待机（未请求）',initial:'启动 1/5 · 低握手帧',wait_parallel_handshake:'启动 2/5 · 智驾状态 5',wait_parking_brake_released:'启动 3/5 · 等待电子驻车释放',wait_gear:'启动 4/5 · 挡位闭环（零牵引）',wait_actuator_modes:'启动 5/5 · 执行器模式（零牵引）',ready:'握手成功（平行驾驶）',disarm_torque:'退出 1/5 · 扭矩归零',disarm_stop:'退出 2/5 · 车辆零速',disarm_neutral:'退出 3/5 · N 挡',disarm_parking_brake:'退出 4/5 · 电子驻车',disarm_manual:'退出 5/5 · 人工状态 3',disarmed:'车端报告退出协议完成',fault:'VCU 通讯故障'};const channelOpen=Boolean(controlChannel&&controlChannel.readyState==='open'),supported=Boolean(vcuHandshake.supported),ready=Boolean(vcuHandshake.ready),disarming=Boolean(vcuHandshake.disarming),requested=Boolean(vcuHandshake.requested),adapterReady=vcuHandshake.adapter_ready===true,diagnostic=diagnoseVcuHandshake(channelOpen),vmcSuffix=vcuHandshake.vmc_fault_code_valid&&Number(vcuHandshake.vmc_fault_code)!==0?` · VMC ${vcuHandshake.vmc_fault_code}`:'';vcuStatus.textContent=(controlLogic.vehicleControlDiagnostic(vcuHandshake.issue_code,vcuHandshake.control_recovery)?.title||labels[vcuHandshake.state]||vcuHandshake.state||'未知')+vmcSuffix;vcuStatus.className=ready&&adapterReady&&controlProfileState.acknowledged?'ok':(diagnostic.level==='critical'?'critical':'warn');vcuGate.textContent=diagnostic.text;vcuGate.className=`gate-copy ${diagnostic.level}`;const selector=vcuHandshake.driver_gear_request_valid?vcuGearLabel(vcuHandshake.driver_gear_request):'未知',speed=vcuHandshake.speed_valid?`${Number(vcuHandshake.speed_mps).toFixed(2)} m/s`:'未知',manual=vcuHandshake.handshake_valid?String(vcuHandshake.handshake_status):'未知',epb=Array.isArray(vcuHandshake.epb_status)?vcuHandshake.epb_status.map(vcuEpbLabel).join('/'):'未知',vmc=vcuHandshake.vmc_fault_code_valid?String(vcuHandshake.vmc_fault_code):'未知',parkingSwitch=vcuHandshake.parking_brake_switch_valid?vcuSwitchLabel(vcuHandshake.parking_brake_switch,'已拉起','已松开'):'未知',brakePedal=vcuHandshake.brake_pedal_switch_valid?vcuSwitchLabel(vcuHandshake.brake_pedal_switch,'已踩下','已松开'):'未知';vcuGate.title=`控制链路 ${channelOpen?'已连接':'未连接'} · 参数 ${controlProfileState.acknowledged?'已确认':'未确认'} · 选择器 ${selector} · 车速 ${speed} · 电子驻车 ${epb} · VCU状态 ${manual} · VMC故障码 ${vmc} · 物理手刹 ${parkingSwitch} · 制动踏板 ${brakePedal}`;vcuConnectButton.disabled=!channelOpen||!controlProfileState.acknowledged||!adapterReady||!supported||!vcuHandshake.parking_ready||requested||ready||disarming;vcuDisconnectButton.disabled=!channelOpen||!adapterReady||!supported||(!requested&&!ready&&!disarming)}
-function renderMonitoring(){const estopPresentation=controlLogic.deriveControlStopPresentation(estopLatched,Boolean(vehicleTelemetry&&vehicleTelemetry.estop===true),(vehicleTelemetry?vehicleTelemetry.stop_source:undefined),(vehicleTelemetry?vehicleTelemetry.stop_reason:undefined),vcuHandshake);renderEstopRequest(estopPresentation);const recoveryPresentation=renderControlRecovery(estopPresentation.visible);cameraView.setTransientHoldNegotiated(latestRuntimeStatus?.native_control?.transient_hold?.negotiated===true);renderVcuHandshake();renderCanFeedback();renderControlState();if(!authenticated){monitorPanel.hidden=true;return}monitorPanel.hidden=false;const runtime=latestRuntimeStatus||{},metrics=latestMetrics||{streams:[]},vehicles=runtime.authorized_vehicles||[],selected=vehicles.find(v=>v.vehicle_id===(runtime.vehicle_id||vehicleSelect.value));setMetric('metric-vehicle',selected?(selected.online?`${selected.vehicle_id} 在线`:`${selected.vehicle_id} 离线`):'未知',(selected&&selected.online)?'ok':'warn');setMetric('metric-session',runtime.connected?`${runtime.session_id||'活动'} · ${metrics.connection_state||'等待媒体'}`:'未连接',runtime.connected?'ok':'warn');const authority=runtime.connected&&!controlAuthorityLost;setMetric('metric-authority',authority?'已获得':'无',authority?'ok':(controlAuthorityLost?'critical':'warn'));const codec=metrics.codec||mediaStatus.codec||'',backend=metrics.backend||mediaStatus.backend||'';setMetric('metric-video',codec||backend?`${codec||'未知'} / ${backend||'未知'}`:'等待媒体',codec?'ok':'warn');const latency=controlLogic.controlLatencyPresentation(metrics,runtime,nativeControlSessionId,nativeControlSessionGeneration);setMetric('metric-rtt',latency.media.text,latency.media.level);setMetric('metric-cloud-ack',latency.cloud.text,latency.cloud.level);setMetric('metric-vehicle-result',latency.vehicle.text,latency.vehicle.level);setMetric('metric-vehicle-accepted',latency.accepted.text,latency.accepted.level);const holdView=controlLogic.transientHoldPresentation(runtime,vehicleTelemetry);setMetric('metric-transient-hold',holdView.text,holdView.level);setMetric('metric-network',metrics.connection_method||'未知',metrics.connection_method==='TURN'?'warn':(metrics.connection_method&&metrics.connection_method!=='unknown'?'ok':'warn'));const turnConfigured=Boolean((metrics.turn_configured===null||metrics.turn_configured===undefined?hasTurnServer():metrics.turn_configured));setMetric('metric-turn',metrics.turn_in_use?'正在中继':(turnConfigured?'已配置，未使用':'未配置'),metrics.turn_in_use?'warn':(turnConfigured?'ok':'warn'));const sync=runtime.time_sync||metrics.time_sync||{},timeTrusted=(runtime.signaling_available!==false||runtime.native_control?.control_transport?.direct_authority?.continuation_available===true)&&Boolean(sync.synchronized)&&Number(sync.uncertainty_ms)<=consoleConfig.max_time_sync_uncertainty_ms;setMetric('metric-time',timeTrusted?`可信 ±${sync.uncertainty_ms} ms`:`不可信${Number.isFinite(Number(sync.uncertainty_ms))?` ±${sync.uncertainty_ms} ms`:''}`,timeTrusted?'ok':'critical');streamMetrics.replaceChildren();const streams=metrics.streams||[];if(!streams.length){const row=document.createElement('tr');const cell=document.createElement('td');cell.colSpan=5;cell.className='muted';cell.textContent='等待视频轨道';row.appendChild(cell);streamMetrics.appendChild(row)}for(const stream of streams){const row=document.createElement('tr');const loss=Number(stream.packet_loss_percent||0),fps=Number(stream.fps||0),latency=(stream.estimated_end_to_end_latency_ms===null||stream.estimated_end_to_end_latency_ms===undefined?null:stream.estimated_end_to_end_latency_ms);for(const [text,level] of [[MineTeleopCameraView.cameraLabel(stream.camera_id||stream.mid||'unknown'),''],[formatMetric(fps,1),fps<20?'critical':'ok'],[formatMetric(stream.bitrate_kbps,0,' kbps'),''],[formatMetric(loss,2,'%'),loss>2?'warn':''],[formatMetric(latency,1,' ms'),latency===null?'warn':latency>200?'critical':'ok']]){const cell=document.createElement('td');cell.textContent=text;if(level)cell.className=level;row.appendChild(cell)}streamMetrics.appendChild(row)}const alerts=[];let severity='';if(estopPresentation.visible){alerts.push(estopPresentation.alert);severity=estopPresentation.severity}else if(recoveryPresentation.visible){alerts.push(recoveryPresentation.alert);severity='warn'}const mediaDiagnostic=controlLogic.mediaScopeDiagnostic(mediaStatus.local_scope_issue||mediaStatus.media_negotiation?.issue_code);if(mediaDiagnostic){alerts.push(mediaDiagnostic.text);if(!severity)severity='warn'}if(controlAuthorityLost){alerts.push('控制权或信令已丢失，当前页面不会继续发送驾驶命令');severity='critical'}else if(runtime.connected&&(!controlChannel||controlChannel.readyState!=='open')){alerts.push('控制 DataChannel 尚未就绪');if(!severity)severity='warn'}if((vcuHandshake.supported&&!vcuHandshake.ready)||controlLogic.vehicleControlDiagnostic(vcuHandshake.issue_code,vcuHandshake.control_recovery)){const diagnostic=diagnoseVcuHandshake(Boolean(controlChannel&&controlChannel.readyState==='open'));alerts.push(diagnostic.text);if(diagnostic.level==='critical')severity='critical';else if(!severity)severity='warn'}if(!timeTrusted){alerts.push('时间同步不可信，端到端时延只作参考');severity='critical'}for(const stream of streams){if(Number(stream.estimated_end_to_end_latency_ms)>200){alerts.push(`${stream.camera_id||'视频'} 时延超过 200 ms`);severity='critical'}if(Number(stream.fps)<20){alerts.push(`${stream.camera_id||'视频'} 低于 20 FPS`);severity='critical'}}if(!alerts.length)alerts.push(streams.length?'当前指标在目标范围内':'尚无媒体指标；控制命令不会在链路未就绪时发送');alertsPanel.textContent=alerts.join('；');alertsPanel.className=`alerts ${severity}`.trim();const alertKey=`${severity}:${alerts.join('|')}`;if(alertKey!==lastAlertKey){clientLog('control_monitor_state',{severity:severity||'ok',alerts});lastAlertKey=alertKey}}
+function renderMonitoring(){const estopPresentation=controlLogic.deriveControlStopPresentation(estopLatched,Boolean(vehicleTelemetry&&vehicleTelemetry.estop===true),(vehicleTelemetry?vehicleTelemetry.stop_source:undefined),(vehicleTelemetry?vehicleTelemetry.stop_reason:undefined),vcuHandshake);renderEstopRequest(estopPresentation);const recoveryPresentation=renderControlRecovery(estopPresentation.visible);cameraView.setTransientHoldNegotiated(true);renderVcuHandshake();renderCanFeedback();renderControlState();if(!authenticated){monitorPanel.hidden=true;return}monitorPanel.hidden=false;const runtime=latestRuntimeStatus||{},metrics=latestMetrics||{streams:[]},vehicles=runtime.authorized_vehicles||[],selected=vehicles.find(v=>v.vehicle_id===(runtime.vehicle_id||vehicleSelect.value));setMetric('metric-vehicle',selected?(selected.online?`${selected.vehicle_id} 在线`:`${selected.vehicle_id} 离线`):'未知',(selected&&selected.online)?'ok':'warn');setMetric('metric-session',runtime.connected?`${runtime.session_id||'活动'} · ${metrics.connection_state||'等待媒体'}`:'未连接',runtime.connected?'ok':'warn');const authority=runtime.connected&&!controlAuthorityLost;setMetric('metric-authority',authority?'已获得':'无',authority?'ok':(controlAuthorityLost?'critical':'warn'));const codec=metrics.codec||mediaStatus.codec||'',backend=metrics.backend||mediaStatus.backend||'';setMetric('metric-video',codec||backend?`${codec||'未知'} / ${backend||'未知'}`:'等待媒体',codec?'ok':'warn');const latency=controlLogic.controlLatencyPresentation(metrics,runtime,nativeControlSessionId,nativeControlSessionGeneration);setMetric('metric-rtt',latency.media.text,latency.media.level);setMetric('metric-cloud-ack',latency.cloud.text,latency.cloud.level);setMetric('metric-vehicle-result',latency.vehicle.text,latency.vehicle.level);setMetric('metric-vehicle-accepted',latency.accepted.text,latency.accepted.level);const holdView=controlLogic.transientHoldPresentation(runtime,vehicleTelemetry);setMetric('metric-transient-hold',holdView.text,holdView.level);setMetric('metric-network',metrics.connection_method||'未知',metrics.connection_method==='TURN'?'warn':(metrics.connection_method&&metrics.connection_method!=='unknown'?'ok':'warn'));const turnConfigured=Boolean((metrics.turn_configured===null||metrics.turn_configured===undefined?hasTurnServer():metrics.turn_configured));setMetric('metric-turn',metrics.turn_in_use?'正在中继':(turnConfigured?'已配置，未使用':'未配置'),metrics.turn_in_use?'warn':(turnConfigured?'ok':'warn'));const sync=runtime.time_sync||metrics.time_sync||{},timeTrusted=(runtime.signaling_available!==false||runtime.native_control?.control_transport?.direct_authority?.continuation_available===true)&&Boolean(sync.synchronized)&&Number(sync.uncertainty_ms)<=consoleConfig.max_time_sync_uncertainty_ms;setMetric('metric-time',timeTrusted?`可信 ±${sync.uncertainty_ms} ms`:`不可信${Number.isFinite(Number(sync.uncertainty_ms))?` ±${sync.uncertainty_ms} ms`:''}`,timeTrusted?'ok':'critical');streamMetrics.replaceChildren();const streams=metrics.streams||[];if(!streams.length){const row=document.createElement('tr');const cell=document.createElement('td');cell.colSpan=5;cell.className='muted';cell.textContent='等待视频轨道';row.appendChild(cell);streamMetrics.appendChild(row)}for(const stream of streams){const row=document.createElement('tr');const loss=Number(stream.packet_loss_percent||0),fps=Number(stream.fps||0),latency=(stream.estimated_end_to_end_latency_ms===null||stream.estimated_end_to_end_latency_ms===undefined?null:stream.estimated_end_to_end_latency_ms);for(const [text,level] of [[MineTeleopCameraView.cameraLabel(stream.camera_id||stream.mid||'unknown'),''],[formatMetric(fps,1),fps<20?'critical':'ok'],[formatMetric(stream.bitrate_kbps,0,' kbps'),''],[formatMetric(loss,2,'%'),loss>2?'warn':''],[formatMetric(latency,1,' ms'),latency===null?'warn':latency>200?'critical':'ok']]){const cell=document.createElement('td');cell.textContent=text;if(level)cell.className=level;row.appendChild(cell)}streamMetrics.appendChild(row)}const alerts=[];let severity='';if(estopPresentation.visible){alerts.push(estopPresentation.alert);severity=estopPresentation.severity}else if(recoveryPresentation.visible){alerts.push(recoveryPresentation.alert);severity='warn'}const mediaDiagnostic=controlLogic.mediaScopeDiagnostic(mediaStatus.local_scope_issue||mediaStatus.media_negotiation?.issue_code);if(mediaDiagnostic){alerts.push(mediaDiagnostic.text);if(!severity)severity='warn'}if(controlAuthorityLost){alerts.push('控制权或信令已丢失，当前页面不会继续发送驾驶命令');severity='critical'}else if(runtime.connected&&(!controlChannel||controlChannel.readyState!=='open')){alerts.push('控制 DataChannel 尚未就绪');if(!severity)severity='warn'}if((vcuHandshake.supported&&!vcuHandshake.ready)||controlLogic.vehicleControlDiagnostic(vcuHandshake.issue_code,vcuHandshake.control_recovery)){const diagnostic=diagnoseVcuHandshake(Boolean(controlChannel&&controlChannel.readyState==='open'));alerts.push(diagnostic.text);if(diagnostic.level==='critical')severity='critical';else if(!severity)severity='warn'}if(!timeTrusted){alerts.push('时间同步不可信，端到端时延只作参考');severity='critical'}for(const stream of streams){if(Number(stream.estimated_end_to_end_latency_ms)>200){alerts.push(`${stream.camera_id||'视频'} 时延超过 200 ms`);severity='critical'}if(Number(stream.fps)<20){alerts.push(`${stream.camera_id||'视频'} 低于 20 FPS`);severity='critical'}}if(!alerts.length)alerts.push(streams.length?'当前指标在目标范围内':'尚无媒体指标；控制命令不会在链路未就绪时发送');alertsPanel.textContent=alerts.join('；');alertsPanel.className=`alerts ${severity}`.trim();const alertKey=`${severity}:${alerts.join('|')}`;if(alertKey!==lastAlertKey){clientLog('control_monitor_state',{severity:severity||'ok',alerts});lastAlertKey=alertKey}}
 async function refreshRuntimeStatus(){if(!authenticated)return;try{latestRuntimeStatus=await get('/api/status');if(connecting&&latestRuntimeStatus.pending_mobile_approval?.request_id){webrtcLabel.textContent='等待手机确认';statusPanel.textContent=`车辆 ${latestRuntimeStatus.pending_mobile_approval.vehicle_id} 等待手机确认，同意后自动连接；可点击安全退出取消。`}if(polling&&!latestRuntimeStatus.connected){closeRealtimeSession();controlAuthorityLost=true;webrtcLabel.textContent='控制权丢失'}renderMonitoring()}catch(error){controlAuthorityLost=true;resetControlAuthorityInput();webrtcLabel.textContent='本地状态读取失败';alertsPanel.textContent='无法读取本地运行状态: '+error.message;alertsPanel.className='alerts critical'}}
 function clamp(value,min,max){return Math.min(max,Math.max(min,value))}
 function resetControlProfileSession(){controlProfileGeneration+=1;controlProfileState={requestedProfile:null,pendingRequestSeq:0,effectiveProfile:null,effectiveRequestSeq:0,effectiveAppliedRevision:0,acknowledged:false,reason:''};pendingControlProfileEnvelope=null;lastControlProfileSendAt=0;controlProfilePrepareInFlight=false;vehicleHardLimits={received:false}}
@@ -1398,7 +1398,7 @@ function vcuStateKeepsHeldInput(value=vcuHandshake){return controlLogic.keepsHel
 function acceptControlStatusMessage(message){const decision=controlLogic.reduceStatusSequence(lastControlStatusSeq,message?.control_status_seq);if(!decision.accepted){const sequence=Number(message?.control_status_seq);clientLog('control_status_message_dropped',{event:message?.event||'unknown',control_status_seq:Number.isFinite(sequence)?sequence:null,last_control_status_seq:lastControlStatusSeq});return false}if(decision.gap>0)clientLog('control_status_sequence_gap',{event:message?.event||'unknown',control_status_seq:decision.lastSequence,last_control_status_seq:lastControlStatusSeq,missing_status_count:decision.gap});lastControlStatusSeq=decision.lastSequence;return true}
 function resetControlAuthorityInput(reason='control_authority_reset'){vcuEverReady=false;clearControlInput(true,reason)}
 function updateVcuHandshakeState(value){const locked=vcuHandshake.issue_code==='control_recovery_timeout'||vcuHandshake.issue_code==='critical_camera_failed';if(locked)value={...value,issue_code:vcuHandshake.issue_code,control_recovery:vcuHandshake.control_recovery,ready:false,state:'fault'};gearChangeStationaryEvidence=controlLogic.updateGearChangeStationaryEvidence(gearChangeStationaryEvidence,value,lastControlStatusSeq,performance.now());value={...value,gear_change_stationary_confirmed:gearChangeStationaryEvidence.confirmed};const transition=controlLogic.transitionVcuState(vcuEverReady,value);vcuHandshake=value;vcuEverReady=transition.everReady;if(transition.resetInput)resetControlAuthorityInput('vcu_state_'+String(value.state||'unavailable'))}
-function applyVehicleSafetyState(value,timing){const next=String(value||'');if(next==='DEGRADED'&&controlLogic.degradedInputRearmRequired(timing,lastNativeAcceptedControlSeq)){clearControlInput(false,'vehicle_degraded',true);if(lastVehicleSafetyState!=='DEGRADED'){lastKeyboardEvent.textContent='控制命令短暂中断，输入已清除 · 请释放后重新按下';statusPanel.textContent='车端进入可恢复降级：牵引已清零；请释放控制键后重新按下';clientLog('driver_input_cleared_on_degraded',{previous_safety_state:lastVehicleSafetyState||null})}}const transientHoldActive=timing?.transient_hold?.active===true;if(transientHoldActive!==lastTransientHoldActive){clientLog('driver_transient_hold_observed',{active:transientHoldActive,causes:timing?.transient_hold?.causes||[],last:timing?.transient_hold?.last||null});lastTransientHoldActive=transientHoldActive}lastVehicleSafetyState=next}
+function applyVehicleSafetyState(value,timing){const next=String(value||'');if((next==='HOLD'||next==='DEGRADED')&&controlLogic.degradedInputRearmRequired(timing,lastNativeAcceptedControlSeq)){clearControlInput(false,'vehicle_degraded',true);if(lastVehicleSafetyState!=='HOLD'&&lastVehicleSafetyState!=='DEGRADED'){lastKeyboardEvent.textContent='控制命令短暂中断，输入已清除 · 请释放后重新按下';statusPanel.textContent='车端进入可恢复降级：牵引已清零；请释放控制键后重新按下';clientLog('driver_input_cleared_on_degraded',{previous_safety_state:lastVehicleSafetyState||null})}}const transientHoldActive=timing?.transient_hold?.active===true;if(transientHoldActive!==lastTransientHoldActive){clientLog('driver_transient_hold_observed',{active:transientHoldActive,causes:timing?.transient_hold?.causes||[],last:timing?.transient_hold?.last||null});lastTransientHoldActive=transientHoldActive}lastVehicleSafetyState=next}
 function suspendSignalingPoll(){const generation=++signalingGeneration;polling=false;if(signalingPollAbort){signalingPollAbort.abort();signalingPollAbort=null}return generation}
 function closeRealtimeSession(){++mediaPeerEpoch;mediaOfferScope=null;mediaHasOffer=false;mediaScopeIssue='';retiredMediaScopes.clear();controlWriteQueue.reset();flushControlTrace('session_close');controlTraceScope={session_id:'',vehicle_id:''};lastHeartbeatTraceAt=null;nativeControlSessionId='';nativeControlSessionGeneration=0;lastNativeIntentSnapshot='';nativeControlUiEpoch=0;nativeControlTakeoverPending=false;nativeControlPageRetired=false;lastNativeAcceptedControlSeq=0;const generation=suspendSignalingPoll();gearRejectionInhibited=false;resetControlAuthorityInput();resetControlProfileSession();lastControlStatusSeq=0;gearChangeStationaryEvidence=controlLogic.createGearChangeStationaryEvidence();resetControlOutcomeSession();if(controlChannel)controlChannel.close();controlTransportActor.retire();if(peer)peer.close();controlChannel=null;peer=null;vehicleTelemetry=null;vehicleTelemetryReceivedAt=null;lastFeedbackHealthLogAt=null;lastFeedbackHealthKey='';lastVehicleSafetyState='';lastTransientHoldActive=false;mediaStatus={lanes:[]};vcuHandshake={supported:false,state:'unavailable',ready:false,requested:false,disarming:false,parking_ready:false,driver_connected:false,adapter_ready:null};pendingIce=[];remoteCameraIds=[];offeredCameraByMid.clear();cameraByMid.clear();assignedCameraIds.clear();previousStats.clear();lastMediaMetricsLogAt=null;cameraView.reset();cameraGrid.replaceChildren(emptyStage);renderMonitoring();return generation}
 function renderEstopRequest(presentation=controlLogic.deriveControlStopPresentation(estopLatched,Boolean(vehicleTelemetry&&vehicleTelemetry.estop===true),(vehicleTelemetry?vehicleTelemetry.stop_source:undefined),(vehicleTelemetry?vehicleTelemetry.stop_reason:undefined),vcuHandshake)){estopStatus.hidden=!presentation.visible;estopStatus.textContent=presentation.banner}
@@ -2424,41 +2424,9 @@ SignalingService::SignalingService(
       service_instance_id_("service-" + random_token(12)),
       diagnostic_fingerprint_key_(random_token()),
       audit_clock_(std::move(audit_clock)) {
-  if (config_.experimental_direct_authority_lease_ms < 0)
-    throw std::invalid_argument("direct authority lease must be explicitly nonnegative");
-  if (config_.experimental_direct_authority_lease_ms > 0 || !config_.experimental_direct_authority_journal.empty()) {
-    const auto& path = config_.experimental_direct_authority_journal;
-    if (path.empty() || !path.is_absolute() || !std::filesystem::is_directory(path.parent_path()))
-      throw std::invalid_argument("direct authority requires an existing absolute journal directory");
-    const auto lock_path = path.string() + ".lock";
-#if defined(_WIN32)
-    const auto handle = CreateFileA(lock_path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (handle == INVALID_HANDLE_VALUE) throw std::invalid_argument("direct authority journal already owned or unavailable");
-    direct_authority_journal_lock_ = std::shared_ptr<void>(handle, [](void* file) { CloseHandle(file); });
-#else
-    const auto fd = ::open(lock_path.c_str(), O_CREAT | O_RDWR, 0600);
-    if (fd < 0) throw std::invalid_argument("direct authority journal lock unavailable");
-    if (::flock(fd, LOCK_EX | LOCK_NB) != 0) { ::close(fd); throw std::invalid_argument("direct authority journal already owned"); }
-    direct_authority_journal_lock_ = std::shared_ptr<void>(new int(fd), [](void* raw) { const auto value = static_cast<int*>(raw); ::close(*value); delete value; });
-#endif
-    if (std::filesystem::exists(path)) {
-      if (std::filesystem::file_size(path) > 1024 * 1024) throw std::invalid_argument("direct authority journal too large");
-      std::ifstream stream(path); direct_authority_journal_ = Json::parse(stream);
-      if (!direct_authority_journal_.is_object()) throw std::invalid_argument("invalid direct authority journal");
-      for (const auto& [vehicle, record] : direct_authority_journal_.items()) {
-        if (!config_.device_tokens.contains(vehicle)) throw std::invalid_argument("unknown vehicle in authority journal");
-        const auto restored = detail::DirectAuthorityGrant::parse(record);
-        const auto duration = restored.duration_ms;
-        const auto epoch = restored.epoch;
-        if (duration <= 0 || duration > std::numeric_limits<std::int64_t>::max() - monotonic_now_ms())
-          throw std::invalid_argument("invalid authority journal duration");
-        // Restart/clock-step conservative: wait a WHOLE prior granted duration
-        // on this boot's monotonic clock, rather than trusting stale UTC expiry.
-        direct_authority_reservations_[vehicle] = monotonic_now_ms() + duration;
-        direct_authority_next_epoch_ = std::max(direct_authority_next_epoch_, epoch);
-      }
-    }
-  }
+  if (config_.experimental_direct_authority_lease_ms < 0 ||
+      config_.experimental_direct_authority_lease_ms > detail::kMaxDirectAuthorityLeaseMs)
+    throw std::invalid_argument("direct authority lease must be between 0 and 60000 ms");
   if (config_.mobile_approval_timeout_ms <= 0 || config_.mobile_approval_timeout_ms > 600000) {
     throw std::invalid_argument("mobile approval timeout must be between 1 and 600000 ms");
   }
@@ -2872,32 +2840,7 @@ bool SignalingService::direct_authority_vehicle_reserved(std::string_view vehicl
   return found != direct_authority_reservations_.end() && monotonic_now_ms() < found->second;
 }
 
-void SignalingService::persist_direct_authority_state(const Json& snapshot) {
-  const auto& path = config_.experimental_direct_authority_journal;
-  const auto temporary = path.string() + ".tmp";
-  const auto data = snapshot.dump();
-  FILE* file = std::fopen(temporary.c_str(), "wb");
-  if (!file) throw ServiceUnavailable("direct authority journal cannot be written");
-  bool saved = std::fwrite(data.data(), 1, data.size(), file) == data.size() && std::fflush(file) == 0;
-#if defined(_WIN32)
-  saved = saved && ::_commit(::_fileno(file)) == 0;
-#else
-  saved = saved && ::fsync(::fileno(file)) == 0;
-#endif
-  saved = std::fclose(file) == 0 && saved;
-  if (!saved) throw ServiceUnavailable("direct authority journal flush failed");
-#if defined(_WIN32)
-  if (!MoveFileExA(temporary.c_str(), path.string().c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-    throw ServiceUnavailable("direct authority journal commit failed");
-#else
-  std::error_code error; std::filesystem::rename(temporary, path, error);
-  if (error) throw ServiceUnavailable("direct authority journal commit failed");
-  const auto directory = ::open(path.parent_path().c_str(), O_RDONLY);
-  if (directory < 0) throw ServiceUnavailable("direct authority journal directory unavailable");
-  const auto synced = ::fsync(directory); ::close(directory);
-  if (synced != 0) throw ServiceUnavailable("direct authority journal directory flush failed");
-#endif
-}
+
 
 void SignalingService::remember_log_session(const Session& session, std::int64_t ended_at) {
   session_logs_->remember({{"key", service_instance_id_ + "_" + session.session_id},
@@ -4480,8 +4423,7 @@ ServerResponse SignalingService::handle_get(const HttpRequest& request) {
 ServerResponse SignalingService::handle_direct_authority_post(const HttpRequest& request) {
   const auto value = request.json_body();
   const auto parts = path_parts(request.path);
-  std::lock_guard journal_lock(direct_authority_write_mutex_);
-  std::unique_lock state_lock(mutex_);
+  std::lock_guard state_lock(mutex_);
   cleanup_expired_connections(now_ms());
   if (parts.size() == 3 && parts[0] == "vehicles" && parts[2] == "direct-authority") {
     const auto vehicle = parts[1];
@@ -4495,19 +4437,19 @@ ServerResponse SignalingService::handle_direct_authority_post(const HttpRequest&
     if (session.vehicle_id != vehicle || session.state != SessionState::Active || !session.direct_authority_enabled)
       throw Unauthorized("direct authority session is not active");
     const auto budget = required_int64(value, "maximum_duration_ms");
-    const auto duration = config_.experimental_direct_authority_lease_ms;
-    if (duration > budget) throw Conflict("direct authority duration exceeds vehicle reviewed cap", "direct_authority_budget_mismatch");
+    const auto configured = config_.experimental_direct_authority_lease_ms;
+    if (configured > budget) throw Conflict("direct authority duration exceeds vehicle cap", "direct_authority_budget_mismatch");
     const auto now = now_ms(), monotonic = monotonic_now_ms();
+    const auto remaining_token = session.control_token_expires_at_ms - now;
+    if (remaining_token <= 0) throw Unauthorized("session token requires renewal before short authority");
+    const auto duration = std::min(configured, remaining_token);
     auto previous = direct_authority_journal_.value(vehicle, Json::object());
     const bool same = previous.value("issuer", "") == service_instance_id_ && previous.value("session_id", "") == session_id &&
         previous.value("connection_generation", std::uint64_t{0}) == generation;
     const bool live = direct_authority_vehicle_reserved(vehicle);
     if (!same && live) throw Conflict("previous direct authority is still reserved", "direct_authority_reserved");
     if (same && previous.value("nonce", "") == nonce) {
-      const auto retry_snapshot = direct_authority_journal_;
-      state_lock.unlock(); persist_direct_authority_state(retry_snapshot); state_lock.lock();
-      static_cast<void>(require_participant(session_id, vehicle));
-      return ServerResponse::json(200, previous); // Retry durability, never renew deadline.
+      return ServerResponse::json(200, previous);
     }
     const auto retired_epoch = value.value("retired_authority_epoch", std::uint64_t{0});
     std::uint64_t epoch = same && live && retired_epoch != previous.value("authority_epoch", std::uint64_t{0})
@@ -4521,18 +4463,10 @@ ServerResponse SignalingService::handle_direct_authority_post(const HttpRequest&
         monotonic > std::numeric_limits<std::int64_t>::max() - duration) throw ServiceUnavailable("authority sequence exhausted");
     detail::DirectAuthorityGrant grant{service_instance_id_, vehicle, session.driver_id, session_id, nonce,
         generation, epoch, old_sequence + 1, now, now + duration, duration};
-    if (grant.expires_utc_ms > session.control_token_expires_at_ms) throw Unauthorized("session token requires renewal before short authority");
     auto issued = grant.json();
     issued["control_token_expires_at_utc_ms"] = session.control_token_expires_at_ms;
     direct_authority_journal_[vehicle] = issued;
     direct_authority_reservations_[vehicle] = monotonic + duration;
-    // Persist before replying. On failure the in-memory reservation remains
-    // conservative; no grant is issued and no second owner can be activated.
-    const auto durable_snapshot = direct_authority_journal_;
-    state_lock.unlock();
-    persist_direct_authority_state(durable_snapshot);
-    state_lock.lock();
-    static_cast<void>(require_participant(session_id, vehicle));
     return ServerResponse::json(200, issued);
   }
   return ServerResponse::json(404, {{"error", "not found"}});
@@ -5216,6 +5150,9 @@ DriverConfig load_driver_config(const std::string& path) {
     config.control_transport_mode = root["control"]["transport_mode"].as<std::string>();
   if (!control_transport_mode_is_valid(config.control_transport_mode))
     throw std::invalid_argument("control.transport_mode must be p2p_preferred or cloud_only");
+  config.enable_experimental_direct_authority = (config.control_transport_mode == "p2p_preferred");
+  if (root["control"] && root["control"]["direct_authority_enabled"])
+    config.enable_experimental_direct_authority = root["control"]["direct_authority_enabled"].as<bool>();
   if (root["control"] && root["control"]["rate_hz"]) config.rate_hz = root["control"]["rate_hz"].as<int>();
   if (root["control"] && root["control"]["intent_lease_ms"]) {
     config.intent_lease_ms = root["control"]["intent_lease_ms"].as<int>();
@@ -5549,14 +5486,6 @@ void DriverConsoleRuntime::close_control_signaling_websocket() {
   control_signaling_reconnect_delay_ms_ = 100;
 }
 
-void DriverConsoleRuntime::observe_transient_hold_offer_locked(const Json& payload) {
-  // Anything unexpected keeps both endpoints on the existing behavior.
-  const auto offer = config_.disable_transient_hold ? std::nullopt : detail::parse_transient_hold_offer(payload);
-  transient_hold_vehicle_capable_ = offer.has_value();
-  transient_control_tolerance_ms_ = offer ? offer->control_tolerance_ms : 0;
-  transient_video_tolerance_ms_ = offer ? offer->video_tolerance_ms : 0;
-}
-
 void DriverConsoleRuntime::reset_native_control_state() {
   std::lock_guard update_lock(native_control_update_mutex_);
   close_control_signaling_websocket();
@@ -5572,8 +5501,7 @@ void DriverConsoleRuntime::reset_native_control_state() {
     std::lock_guard lock(mutex_);
     control_sequence_ = 0;
     control_transport_vehicle_capable_ = false;
-    emergency_stop_vehicle_capable_ = false; feedback_transport_vehicle_capable_ = false;
-    observe_transient_hold_offer_locked(Json::object());
+    emergency_stop_vehicle_capable_ = false; feedback_transport_vehicle_capable_ = false; driver_ack_tolerance_ms_ = 0;
     control_transport_mac_key_.clear();
     ++control_session_generation_;
   }
@@ -5666,9 +5594,7 @@ bool DriverConsoleRuntime::consume_vehicle_control_result_locked(const Json& inp
     const auto before = direct_authority_.rearm_revision();
     if (authority.value("revoked", false)) direct_authority_.revoke();
     if (authority.contains("grant") && authority.at("grant").is_object()) {
-      const auto sync = clock_.status();
-      if (sync.acceptable(config_.max_time_sync_uncertainty_ms))
-        static_cast<void>(direct_authority_.observe_vehicle_accepted(authority.at("grant"), now, clock_.now_ms(), sync.uncertainty_ms));
+      static_cast<void>(direct_authority_.observe_vehicle_accepted(authority.at("grant"), now));
     }
     if (before != direct_authority_.rearm_revision()) native_control_intent_.invalidate(true);
   }
@@ -6179,7 +6105,7 @@ bool DriverConsoleRuntime::direct_control_continuation_available_locked() {
   const auto now = monotonic_now_ms();
   const auto sample = native_control_intent_.sample(now);
   if (!sample.active || !sample.fresh || sample.requires_fresh_input || !sample.intent.critical_video_ready ||
-      !sample.intent.critical_video_sample_healthy || !clock_.status().acceptable(config_.max_time_sync_uncertainty_ms) ||
+      !sample.intent.critical_video_sample_healthy ||
       control_transport_bridge_owner_ != sample.owner_ui_instance_id || control_transport_bridge_ui_epoch_ != sample.ui_control_epoch ||
       control_transport_bridge_seen_ms_ > now || now - control_transport_bridge_seen_ms_ >= native_control_intent_.lease_ms() ||
       control_dc_last_ack_seq_ == 0 || control_dc_ack_window_.stall_age_ms(now) >= detail::NativeControlAckRecovery::kStallMs) return false;
@@ -6267,7 +6193,7 @@ bool DriverConsoleRuntime::send_native_control_sample(std::stop_token stop) {
   Json trace_record;
   std::int64_t socket_lock_acquired_ms = 0, socket_lock_released_ms = 0;
   bool vehicle_transport_capable = false, vehicle_stop_capable = false;
-  int transient_tolerance_ms = 0;
+  int ack_tolerance_ms = 0;
   std::string current_media_attempt, transport_signing_key;
   {
     std::lock_guard update_lock(native_control_update_mutex_);
@@ -6295,7 +6221,7 @@ bool DriverConsoleRuntime::send_native_control_sample(std::stop_token stop) {
       vehicle_transport_capable = control_transport_vehicle_capable_ && control_transport_mac_key_.size() >= 32;
       transport_signing_key = control_transport_mac_key_;
       vehicle_stop_capable = emergency_stop_vehicle_capable_;
-      transient_tolerance_ms = transient_hold_vehicle_capable_ ? transient_control_tolerance_ms_ : 0;
+      ack_tolerance_ms = driver_ack_tolerance_ms_;
       current_media_attempt = media_scope_id_;
     }
   }
@@ -6344,11 +6270,7 @@ bool DriverConsoleRuntime::send_native_control_sample(std::stop_token stop) {
     command.estop = sample.intent.estop;
     command.mock_control_diagnostic = config_.mock_control_diagnostic;
     command.critical_video_ready = sample.intent.critical_video_ready;
-    // Declared only against a vehicle that offered the capability; a transient
-    // video report needs the capability and a view that is actually not ready.
-    command.transient_hold_capable = transient_tolerance_ms > 0;
-    command.critical_video_transient = command.transient_hold_capable && !command.critical_video_ready &&
-        sample.intent.critical_video_transient;
+    command.critical_video_transient = !command.critical_video_ready && sample.intent.critical_video_transient;
     command.control_time_sync_ready = true;
     command.recovery_sample_healthy =
         sample.refresh_sample_healthy && (config_.mock_control_diagnostic || sample.intent.critical_video_sample_healthy);
@@ -6361,7 +6283,6 @@ bool DriverConsoleRuntime::send_native_control_sample(std::stop_token stop) {
       trace_record["operator_input_ready"] = command.operator_input_ready;
       trace_record["mock_control_diagnostic"] = config_.mock_control_diagnostic;
       trace_record["critical_video_ready"] = command.critical_video_ready;
-      trace_record["transient_hold_capable"] = command.transient_hold_capable;
       trace_record["critical_video_transient"] = command.critical_video_transient;
       trace_record["effective_throttle"] = command.throttle;
       trace_record["effective_steering"] = command.steering;
@@ -6448,8 +6369,8 @@ bool DriverConsoleRuntime::send_native_control_sample(std::stop_token stop) {
       // The vehicle's declared control tolerance applies to both carriers: RTT-only anomalies
       // and ACK stalls escalate only after it, and 0 keeps the existing rules. Set it before
       // any ACK of this cycle is consumed, including the drain below and the DC observation.
-      control_signaling_ack_recovery_.set_tolerance_ms(transient_tolerance_ms);
-      control_dc_ack_recovery_.set_tolerance_ms(transient_tolerance_ms);
+      control_signaling_ack_recovery_.set_tolerance_ms(ack_tolerance_ms);
+      control_dc_ack_recovery_.set_tolerance_ms(ack_tolerance_ms);
       {
         std::lock_guard lock(mutex_);
         if (session_id_ != session || control_token_ != control_token ||
@@ -6560,7 +6481,7 @@ bool DriverConsoleRuntime::send_native_control_sample(std::stop_token stop) {
         if (native_control_trace_) native_control_trace_->enqueue({
             {"stage", rtt_anomaly ? "ack_rtt_anomaly_started" : "ack_rtt_anomaly_ended"},
             {"trace_session_id", session}, {"seq", sequence}, {"event_monotonic_ms", monotonic_ms},
-            {"tolerance_ms", transient_tolerance_ms}});
+            {"tolerance_ms", ack_tolerance_ms}});
       }
       if (recovery_transition.entered) {
         control_signaling_recovery_gear_ = command.gear;
@@ -7536,7 +7457,8 @@ Json DriverConsoleRuntime::connect_locked(std::string_view requested_vehicle_id,
       session_creator_ui_instance_id_ = ui_instance_id;
       control_token_ = control_token;
       control_transport_mac_key_ = session.value("transport_mac_key", "");
-      if (config_.enable_experimental_direct_authority) {
+      if (config_.enable_experimental_direct_authority && session.contains("direct_authority_configuration") &&
+          session.at("direct_authority_configuration").is_object()) {
         std::lock_guard authority_lock(direct_authority_mutex_);
         const auto& authority = session.at("direct_authority_configuration");
         direct_authority_.configure(authority.at("issuer").get<std::string>(), vehicle_id_, driver_id(), session_id_,
@@ -7902,7 +7824,8 @@ Json DriverConsoleRuntime::poll_signaling() {
       control_transport_vehicle_capable_ = payload.value("control_transport_capability", "") == detail::kControlTransportCapability;
       emergency_stop_vehicle_capable_ = payload.value("emergency_stop_capability", "") == detail::kEmergencyStopCapability;
       feedback_transport_vehicle_capable_ = payload.value("feedback_transport_capability", "") == detail::kFeedbackTransportCapability;
-      observe_transient_hold_offer_locked(payload);
+      driver_ack_tolerance_ms_ = payload.contains("control_tolerance_ms") && payload.at("control_tolerance_ms").is_number_integer()
+          ? std::clamp(payload.at("control_tolerance_ms").get<int>(), 0, 2000) : 0;
     }
   }
   return {{"session_id", session}, {"messages", messages}};
@@ -8720,9 +8643,7 @@ Json DriverConsoleRuntime::status(bool omit_signaling_socket) {
         {"effective_critical_video_sample_healthy", native_sample.intent.critical_video_sample_healthy},
         {"effective_critical_video_transient", native_sample.intent.critical_video_transient},
         {"transient_hold",
-         {{"negotiated", transient_hold_vehicle_capable_},
-          {"control_tolerance_ms", transient_control_tolerance_ms_},
-          {"video_tolerance_ms", transient_video_tolerance_ms_},
+         {{"negotiated", true},
           {"ack_rtt_anomaly_active", native_control_ack_rtt_anomaly_since.has_value()},
           {"ack_rtt_anomaly_ms", native_control_ack_rtt_anomaly_since
               ? Json(std::max<std::int64_t>(0, monotonic_now_ms() - *native_control_ack_rtt_anomaly_since)) : Json(nullptr)},

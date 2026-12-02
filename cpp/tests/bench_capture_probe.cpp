@@ -116,7 +116,7 @@ using Element = std::unique_ptr<GstElement, ElementUnref>;
 class LocalMedia {
  public:
   LocalMedia(const mine_teleop::CameraInputSpec& input, const mine_teleop::MediaProfile& output, int freshness_ms)
-      : freshness_(mine_teleop::detail::AccessUnitCodec::H264, static_cast<std::uint64_t>(freshness_ms)) {
+      : freshness_(static_cast<std::uint64_t>(freshness_ms)) {
     gst_segment_init(&encoded_segment_, GST_FORMAT_UNDEFINED);
     const auto description = mine_teleop::build_camera_input_pipeline("input", input, output) +
       "! x264enc name=encoder tune=zerolatency speed-preset=ultrafast key-int-max=" + std::to_string(output.fps) +
@@ -237,11 +237,7 @@ class LocalMedia {
       {"raw_to_encoder", raw_.snapshot(window_ms)}, {"encoded", encoded_.snapshot(window_ms)},
       {"decoded", decoded_.snapshot(window_ms)}, {"fresh_send_frames", freshness_.fresh_frames.load()},
       {"fresh_send_fps_over_capture_window", window_ms > 0 ? Json(freshness_.fresh_frames.load() * 1000.0 / window_ms) : Json(nullptr)},
-      {"send_consecutive_anomalies", freshness_.consecutive_anomalies.load()},
       {"send_stale_dropped", freshness_.dropped_stale.load()}, {"send_invalid_dropped", freshness_.dropped_invalid.load()},
-      {"send_dependent_dropped", freshness_.dropped_waiting_idr.load()},
-      {"send_key_unit_requests", freshness_.key_unit_requests.load()},
-      {"send_key_unit_request_failures", freshness_.key_unit_request_failures.load()},
       {"last_forwarded_capture_age_ms", freshness_.last_forwarded_age_ms.load()},
       {"eos_seen", eos_seen_}, {"error", error_}};
   }

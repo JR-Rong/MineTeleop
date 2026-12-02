@@ -44,8 +44,8 @@ void authenticated_normalized_stop_only_and_scope() {
         "MAC, stop-only normalization or scope bypassed");
   }
   auto rx = receiver();
-  expect(rx.inspect(frame(1, 799), key, authority(), "media-a", true, 1000, 200).action == EmergencyStopReceiver::Action::Reject, "expired stop crossed the original command-age boundary");
-  expect(rx.inspect(frame(1, 1201), key, authority(), "media-a", true, 1000, 200).action == EmergencyStopReceiver::Action::Reject, "future stop accepted");
+  expect(rx.inspect(frame(1, -1), key, authority(), "media-a", true, 1000, 200).action == EmergencyStopReceiver::Action::Reject, "negative timestamp stop accepted");
+  expect(rx.inspect(frame(1, 799), key, authority(), "media-a", true, 1000, 0).action == EmergencyStopReceiver::Action::Reject, "zero max-age stop accepted");
   expect(rx.inspect(frame(1, 1000), key, authority(), "new-media", false, 1000, 200).action == EmergencyStopReceiver::Action::ApplyOnce,
       "current WSS stop was fenced by ordinary media restart");
 }

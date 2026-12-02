@@ -1900,7 +1900,7 @@ void test_control_page_contract() {
   expect(
       response.body.find("function applyVehicleSafetyState(value,timing)") !=
               std::string::npos &&
-          response.body.find("next==='DEGRADED'&&controlLogic.degradedInputRearmRequired(timing,lastNativeAcceptedControlSeq)){clearControlInput(false,'vehicle_degraded',true)") !=
+          response.body.find("(next==='HOLD'||next==='DEGRADED')&&controlLogic.degradedInputRearmRequired(timing,lastNativeAcceptedControlSeq)){clearControlInput(false,'vehicle_degraded',true)") !=
               std::string::npos &&
           response.body.find("next==='DEGRADED'&&lastVehicleSafetyState") ==
               std::string::npos &&

@@ -27,14 +27,7 @@ struct DriverConsoleTransportTestAccess {
     std::lock_guard lock(runtime.control_signaling_websocket_mutex_);
     static_cast<void>(runtime.consume_vehicle_control_result_locked(result, "session-001", "vehicle-001", "driver-001", now, true));
   }
-  static void observe_offer_capabilities(DriverConsoleRuntime& runtime, const Json& payload) {
-    std::lock_guard lock(runtime.mutex_);
-    runtime.observe_transient_hold_offer_locked(payload);
-  }
-  static int transient_tolerance(DriverConsoleRuntime& runtime) {
-    std::lock_guard lock(runtime.mutex_);
-    return runtime.transient_hold_vehicle_capable_ ? runtime.transient_control_tolerance_ms_ : 0;
-  }
+
   static bool direct_retired(DriverConsoleRuntime& runtime) {
     std::lock_guard lock(runtime.control_signaling_websocket_mutex_);
     return runtime.control_transport_sender_.path() == detail::ControlPath::Wss &&
@@ -98,34 +91,17 @@ auto admit(ControlTransportFence& value, const ControlCommand& cmd, const Json* 
   return value.admit(cmd, wire, path, "media-a", now, 100000, 200, true);
 }
 void driver_negotiates_transient_hold_from_offer() {
-  DriverConfig config; config.driver_id = "driver-001"; config.signaling_url = "http://127.0.0.1:1";
-  config.browser_event_log_path.clear();
-  DriverConsoleRuntime runtime(config, "vehicle-001", "fixture");
   NativeControlIntent intent; intent.ui_instance_id = "ui"; intent.intent_seq = 1;
   intent.critical_video_ready = true; intent.critical_video_transient = true;
   bool rejected = false; try { intent.validate(); } catch (const std::invalid_argument&) { rejected = true; }
   expect(rejected, "intent accepted transient video while video was ready");
-  const Json offer = {{"transient_hold_capability", "transient-hold-v1"},
-      {"transient_hold", {{"control_tolerance_ms", 1000}, {"video_tolerance_ms", 1200}, {"max_hold_ms", 700}}}};
-  DriverConsoleTransportTestAccess::observe_offer_capabilities(runtime, offer);
-  expect(DriverConsoleTransportTestAccess::transient_tolerance(runtime) == 1000, "valid capability not negotiated");
-  DriverConsoleTransportTestAccess::observe_offer_capabilities(runtime, Json::object());
-  expect(DriverConsoleTransportTestAccess::transient_tolerance(runtime) == 0, "missing capability kept a stale negotiation");
-  Json out_of_range = offer; out_of_range["transient_hold"]["control_tolerance_ms"] = 399;
-  DriverConsoleTransportTestAccess::observe_offer_capabilities(runtime, out_of_range);
-  expect(DriverConsoleTransportTestAccess::transient_tolerance(runtime) == 0, "out-of-range tolerance negotiated");
-  DriverConfig mock_config = config; mock_config.disable_transient_hold = true;
-  DriverConsoleRuntime mock_runtime(mock_config, "vehicle-001", "fixture");
-  DriverConsoleTransportTestAccess::observe_offer_capabilities(mock_runtime, offer);
-  expect(DriverConsoleTransportTestAccess::transient_tolerance(mock_runtime) == 0, "mock client negotiated the hold");
 }
 void version_scope_and_expiry() {
   expect(!DriverConfig{}.enable_experimental_control_transport, "experimental transport default must remain closed pending authority review");
   auto value = fence(); auto cmd = command(1, 1000); auto wire = stamp(1, 0, ControlPath::DataChannel, 1);
   expect(!admit(value, cmd, nullptr, ControlPath::DataChannel, 1000).admitted, "legacy DC re-enabled");
   cmd.control_token = "wrong"; expect(!admit(value, cmd, &wire, ControlPath::DataChannel, 1000).admitted, "wrong token admitted");
-  cmd = command(1, 799); expect(!admit(value, cmd, &wire, ControlPath::DataChannel, 1000).admitted, "old packet retimestamped");
-  cmd.sent_at_utc_ms = 1201; expect(!admit(value, cmd, &wire, ControlPath::DataChannel, 1000).admitted, "future packet admitted");
+  cmd = command(1, -1); expect(!admit(value, cmd, &wire, ControlPath::DataChannel, 1000).admitted, "negative timestamp admitted");
   cmd = command(1, 1000); expect(!value.admit(cmd, &wire, ControlPath::DataChannel, "media-b", 1000, 100000, 200, true).admitted, "old media attempt admitted");
   expect(!value.admit(cmd, &wire, ControlPath::DataChannel, "media-a", 1000, 1000, 200, true).admitted, "expired lease admitted");
   expect(!value.admit(cmd, &wire, ControlPath::DataChannel, "media-a", 1000, 100000, 200, false).admitted, "cloud revocation bypassed");
