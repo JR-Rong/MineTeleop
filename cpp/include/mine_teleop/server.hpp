@@ -423,7 +423,6 @@ inline bool control_transport_mode_is_valid(std::string_view mode) {
 
 struct DriverTimeSyncSnapshot {
   TimeSyncStatus clock;
-  TimeSyncReadinessState readiness;
 };
 
 class DriverConsoleRuntime {
@@ -540,7 +539,6 @@ class DriverConsoleRuntime {
   HttpClient http_;
   HttpClient time_sync_http_;
   SynchronizedClock clock_;
-  TimeSyncReadinessGate time_sync_readiness_gate_;
   mutable std::mutex mutex_;
   std::mutex approval_wait_mutex_;
   std::condition_variable approval_wait_cv_;

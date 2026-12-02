@@ -1674,10 +1674,13 @@
     if (message.session_id !== request.session_id || message.vehicle_id !== request.vehicle_id || message.driver_id !== request.driver_id) return rejected('session_changed');
     if (!Number.isSafeInteger(message.control_status_seq) || message.control_status_seq <= request.status_floor ||
         !Number.isFinite(receivedAtMonotonicMs) || receivedAtMonotonicMs < request.started_at_monotonic_ms) return rejected('feedback_not_new');
-    if (!Number.isFinite(synchronizedNowMs) || !Number.isFinite(request.source_floor_utc_ms)) return rejected('clock_untrusted');
     const sentAt = message.sent_at_utc_ms;
-    if (!Number.isFinite(sentAt) || sentAt < request.source_floor_utc_ms || sentAt > synchronizedNowMs ||
-        !telemetryFreshness(message, receivedAtMonotonicMs, nowMonotonicMs, synchronizedNowMs).fresh) return rejected('feedback_stale');
+    const syncTrusted = Number.isFinite(synchronizedNowMs) && Number.isFinite(request.source_floor_utc_ms);
+    const freshness = telemetryFreshness(message, receivedAtMonotonicMs, nowMonotonicMs, syncTrusted ? synchronizedNowMs : null);
+    const fresh = freshness.received_age_ms !== null && freshness.received_age_ms <= 500 &&
+        (!syncTrusted || (freshness.source_age_ms !== null && freshness.source_age_ms <= 500));
+    if ((syncTrusted && (!Number.isFinite(sentAt) || sentAt < request.source_floor_utc_ms || sentAt > synchronizedNowMs)) ||
+        !fresh) return rejected('feedback_stale');
     const adapter = message.vehicle_adapter || {}, handshake = message.vcu_handshake || {}, feedback = message.can_feedback || {};
     if (adapter.opened !== true || adapter.healthy !== true || adapter.last_error || handshake.state === 'fault' || handshake.state === 'closed') return rejected('adapter_failed');
     // The current bridge exposes Disarmed only after the final safe CAN batch

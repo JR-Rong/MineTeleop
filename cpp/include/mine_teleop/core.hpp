@@ -368,7 +368,7 @@ enum class SafetyState {
 };
 
 std::string_view to_string(SafetyState state);
-enum class ControlRecoveryCause { CriticalVideo, TimeSynchronization, InputLease, ControlLink, ReadinessHistory };
+enum class ControlRecoveryCause { CriticalVideo, InputLease, ControlLink, ReadinessHistory };
 std::string_view to_string(ControlRecoveryCause cause);
 
 struct DecelerationStage {
@@ -562,7 +562,7 @@ struct FieldSafetyConfig {
   double max_steering_angle_deg{30.0};
   bool require_can_feedback_before_control{true};
   bool require_local_estop_reset{true};
-  bool require_time_sync{true};
+  bool require_time_sync{false};
   int max_time_sync_uncertainty_ms{100};
   int time_sync_interval_ms{30000};
   int time_sync_samples{7};
@@ -885,7 +885,6 @@ class VehicleControlService {
   [[nodiscard]] bool control_braking_wait() const { return control_braking_wait_; }
   [[nodiscard]] ControlRecoveryCause control_recovery_cause() const { return recovery_cause_; }
   [[nodiscard]] bool driver_critical_video_ready() const { return driver_critical_video_ready_; }
-  [[nodiscard]] bool driver_time_sync_ready() const { return driver_time_sync_ready_; }
   [[nodiscard]] bool operator_input_ready() const { return operator_input_ready_; }
   [[nodiscard]] bool recovery_samples_healthy() const { return recovery_samples_healthy_; }
   [[nodiscard]] std::uint64_t recovery_bad_sample_revision() const { return recovery_bad_sample_revision_; }
@@ -975,7 +974,6 @@ class VehicleControlService {
   bool recovery_brake_hold_{false};
   ControlRecoveryCause recovery_cause_{ControlRecoveryCause::CriticalVideo};
   bool driver_critical_video_ready_{true};
-  bool driver_time_sync_ready_{true};
   bool operator_input_ready_{true};
   bool driver_control_link_ready_{true};
   bool recovery_samples_healthy_{true};

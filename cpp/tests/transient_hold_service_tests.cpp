@@ -110,11 +110,11 @@ void long_gap_escalates_on_watchdog_tick() {
 }
 void late_commands_hold_then_resume() {
   Harness h; require(h.send(0.5).accepted, "initial command rejected");
-  for (int i = 0; i < 3; ++i) { h.wait(50); static_cast<void>(h.send(0.5, 0.0, 250)); }
-  require(h.hold().at("active").get<bool>(), "three late commands did not hold");
-  require(!h.timing().at("control_braking_wait").get<bool>(), "late commands caused braking wait");
+  h.wait(350);
+  require(h.hold().at("active").get<bool>(), "monotonic gap did not hold");
+  require(!h.timing().at("control_braking_wait").get<bool>(), "monotonic gap caused braking wait");
   h.wait(50); static_cast<void>(h.send(0.5)); h.wait(50);
-  require(h.send(0.5).accepted && !h.hold().at("active").get<bool>(), "fresh commands did not resume after late ones");
+  require(h.send(0.5).accepted && !h.hold().at("active").get<bool>(), "fresh commands did not resume after hold");
 }
 void driver_video_transient_holds_and_fault_brakes() {
   Harness h; require(h.send(0.5).accepted, "initial command rejected");

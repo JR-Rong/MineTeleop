@@ -1079,7 +1079,7 @@ ControlCommand ControlCommand::from_json(const Json& value) {
     command.critical_video_ready = value.value("critical_video_ready", true);
     // New readiness metadata is mandatory for motion/heartbeat transport.
     // An authenticated ESTOP never depends on a newer producer schema.
-    command.control_time_sync_ready = command.estop || value.at("control_time_sync_ready").get<bool>();
+    command.control_time_sync_ready = command.estop || value.value("control_time_sync_ready", true);
     command.operator_input_ready = command.estop || value.at("operator_input_ready").get<bool>();
     command.recovery_sample_healthy = command.estop || value.at("recovery_sample_healthy").get<bool>();
     if (!command.estop) {
@@ -1772,25 +1772,12 @@ ReceiveResult ControlReceiver::accept(const ControlCommand& command, std::int64_
   if (last_seq_ && command.seq <= *last_seq_) return {false, "old_seq", std::nullopt, {}};
   if (!command.estop && last_timing_violation_seq_ && command.seq <= *last_timing_violation_seq_)
     return {false, "old_seq", std::nullopt, {}};
-  const auto timestamp_delta_ms = receive_time_ms - command.sent_at_utc_ms;
-  if (!command.estop && timestamp_delta_ms > max_command_gap_ms_) {
-    // Only new, authenticated sequences contribute. Replays cannot inflate the
-    // count, and invalid arrivals never refresh the last effective watchdog.
-    if (!last_timing_violation_seq_ || command.seq > *last_timing_violation_seq_) {
-      last_timing_violation_seq_ = command.seq;
-      consecutive_late_frames_ = std::min(consecutive_late_frames_ + 1, 5);
-    }
-    return {false, "command_age_exceeded", std::nullopt, {}};
-  }
-  if (!command.estop && timestamp_delta_ms < -max_command_gap_ms_) {
-    return {false, "command_timestamp_in_future", std::nullopt, {}};
-  }
   if (last_valid_receive_ms_ && arrival_monotonic_ms < *last_valid_receive_ms_) {
     return {false, "receive_time_reversed", std::nullopt, {}};
   }
   if (last_valid_receive_ms_ && arrival_monotonic_ms - *last_valid_receive_ms_ > max_command_gap_ms_ && !command.estop && consecutive_late_frame_limit_ == 1) {
-    // Drop the first command after a gap, but re-arm timing so the next fresh
-    // heartbeat can recover instead of permanently locking out control.
+    // Drop the first command after a monotonic gap, but re-arm timing so the
+    // next fresh heartbeat can recover instead of permanently locking out control.
     last_valid_receive_ms_ = arrival_monotonic_ms;
     return {false, "command_gap_exceeded", std::nullopt, {}};
   }
@@ -1807,7 +1794,6 @@ ReceiveResult ControlReceiver::accept(const ControlCommand& command, std::int64_
 std::string_view to_string(ControlRecoveryCause cause) {
   switch (cause) {
     case ControlRecoveryCause::CriticalVideo: return "critical_video";
-    case ControlRecoveryCause::TimeSynchronization: return "time_sync";
     case ControlRecoveryCause::InputLease: return "input_lease";
     case ControlRecoveryCause::ControlLink: return "control_link";
     case ControlRecoveryCause::ReadinessHistory: return "readiness_history";
@@ -2309,7 +2295,7 @@ VehicleConfig load_vehicle_config(const std::filesystem::path& path) {
   config.field_safety.require_can_feedback_before_control =
       optional<bool>(safety, "require_can_feedback_before_control", true);
   config.field_safety.require_local_estop_reset = optional<bool>(safety, "require_local_estop_reset", true);
-  config.field_safety.require_time_sync = optional<bool>(safety, "require_time_sync", true);
+  config.field_safety.require_time_sync = optional<bool>(safety, "require_time_sync", false);
   config.field_safety.max_time_sync_uncertainty_ms =
       optional<int>(safety, "max_time_sync_uncertainty_ms", 100);
   config.field_safety.time_sync_interval_ms = optional<int>(safety, "time_sync_interval_ms", 30000);
@@ -3507,9 +3493,7 @@ ReceiveResult VehicleControlService::receive_command(const ControlCommand& comma
     result = receiver_.accept(command, timestamp_ms, arrival_monotonic_ms);
   }
   if (!result.accepted || !result.command) {
-    const bool timing_violation = result.reason == "command_gap_exceeded" ||
-        (result.reason == "command_age_exceeded" &&
-         receiver_.consecutive_late_frames() >= receiver_.consecutive_late_frame_limit());
+    const bool timing_violation = result.reason == "command_gap_exceeded";
     if (timing_violation && active_session_profile_ &&
         (safety_.state() == SafetyState::ControlActive ||
          safety_.state() == SafetyState::Degraded)) {
@@ -3558,7 +3542,6 @@ ReceiveResult VehicleControlService::receive_command(const ControlCommand& comma
     driver_critical_video_ready_ = !critical_video_required_ || effective.critical_video_ready;
     // Only a stale/recovering view is transient; the driver marks anything else a fault.
     driver_critical_video_transient_ = hold_mode && !driver_critical_video_ready_ && effective.critical_video_transient;
-    driver_time_sync_ready_ = effective.control_time_sync_ready;
     operator_input_ready_ = effective.operator_input_ready;
     driver_control_link_ready_ = effective.control_link_ready;
     recovery_samples_healthy_ = effective.recovery_sample_healthy;
@@ -3567,9 +3550,8 @@ ReceiveResult VehicleControlService::receive_command(const ControlCommand& comma
     recovery_brake_revision_ = effective.recovery_brake_revision;
     if (historical_brake_event) set_control_braking_wait(true, timestamp_ms, ControlRecoveryCause::ReadinessHistory);
     const bool video_fault = !driver_critical_video_ready_ && !driver_critical_video_transient_;
-    if (video_fault || !driver_time_sync_ready_ || !operator_input_ready_ || !driver_control_link_ready_)
-      set_control_braking_wait(true, timestamp_ms, !driver_time_sync_ready_ ? ControlRecoveryCause::TimeSynchronization
-          : !driver_control_link_ready_ ? ControlRecoveryCause::ControlLink
+    if (video_fault || !operator_input_ready_ || !driver_control_link_ready_)
+      set_control_braking_wait(true, timestamp_ms, !driver_control_link_ready_ ? ControlRecoveryCause::ControlLink
           : !operator_input_ready_ ? ControlRecoveryCause::InputLease : ControlRecoveryCause::CriticalVideo);
     if (hold_mode && !control_braking_wait_) {
       // This authenticated, fresh command clears the gap and lateness causes; a
@@ -4061,7 +4043,7 @@ Json VehicleControlService::control_timing(std::int64_t /*timestamp_ms*/) const 
           {"critical_video_required", critical_video_required_},
           {"mock_control_diagnostic", mock_control_diagnostic_},
           {"driver_critical_video_ready", driver_critical_video_ready_},
-          {"driver_time_sync_ready", driver_time_sync_ready_},
+          {"driver_time_sync_ready", true},
           {"operator_input_ready", operator_input_ready_},
           {"driver_control_link_ready", driver_control_link_ready_},
           {"recovery_samples_healthy", recovery_samples_healthy_},

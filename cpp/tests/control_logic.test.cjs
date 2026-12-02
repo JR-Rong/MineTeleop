@@ -1570,23 +1570,16 @@ test('actual CameraView and shipped writer tolerate two raw faults, propagate ra
   fixture.requests[3].resolve({accepted:true});await recovered;
 });
 
-test('writer uses the qualified clock gate while raw clock faults remain diagnostic', async () => {
+test('writer stays purely monotonic when wall-clock time sync is unavailable', async () => {
   const fixture=intentPageFixture(['ArrowUp']);useProductionIntentEnvelope(fixture);
   fixture.context.driverTimeSyncReady=()=>false;
-  for(const count of [1,2,3]) {
-    fixture.context.latestRuntimeStatus.time_sync_readiness={ready:count<3,latest_candidate_healthy:false,consecutive_anomalies:count};
-    const result=fixture.context.writeControlIntent({},false),request=fixture.requests[count-1];
-    assert.equal(request.intent.throttle,count<3?0.5:0,'raw clock trust bypassed qualified control readiness');
-    assert.equal(fixture.pressed.has('ArrowUp'),count<3);
-    request.resolve({accepted:true});await result;
-  }
+  fixture.context.latestRuntimeStatus.time_sync={synchronized:false,uncertainty_ms:-1};
+  const result=fixture.context.writeControlIntent({},false),request=fixture.requests[0];
+  assert.equal(request.intent.throttle,0.5,'wall-clock sync absence blocked monotonic control intent');
+  assert.equal(fixture.pressed.has('ArrowUp'),true);
+  request.resolve({accepted:true});await result;
   assert.equal(fixture.context.controlProfileState.acknowledged,true);
   assert.equal(fixture.context.controlAuthorityLost,false);
-  const unknown=intentPageFixture(['ArrowUp']);
-  unknown.context.latestRuntimeStatus.time_sync_readiness=undefined;
-  const result=unknown.context.writeControlIntent({},false);
-  assert.equal(unknown.requests[0].intent.throttle,0,'missing qualified clock metadata assumed readiness');
-  unknown.requests[0].resolve({accepted:true});await result;
 });
 
 test('missing page metadata asks for reload without blocking a legal emergency request', async () => {
@@ -1912,22 +1905,14 @@ test('shipped view health distinguishes optional-only cameras from unknown criti
   assert.equal(context.driverCriticalVideoHealth().staleMs,900);
 });
 
-test('untrusted driver time sends neutral and retains the session until fresh input', async () => {
-  const fixture=intentPageFixture();
+test('untrusted driver wall-clock time does not clear held monotonic input', async () => {
+  const fixture=intentPageFixture(['ArrowUp']);
   fixture.context.driverTimeSyncReady=()=>false;
-  fixture.context.latestRuntimeStatus.time_sync_readiness={ready:false,latest_candidate_healthy:false};
   const request=fixture.context.writeControlIntent({},true);
-  assert.equal(fixture.requests[0].intent.throttle,0);
-  assert.equal(fixture.requests[0].intent.steering,0);
+  assert.equal(fixture.requests[0].intent.throttle,0.5);
   assert.equal(fixture.context.controlProfileState.acknowledged,true);
   assert.equal(fixture.context.controlAuthorityLost,false);
   fixture.requests[0].resolve({accepted:true});await request;
-  fixture.context.driverTimeSyncReady=()=>true;
-  fixture.context.latestRuntimeStatus.time_sync_readiness={ready:true,latest_candidate_healthy:true};
-  const recovered=fixture.context.writeControlIntent({},false);
-  assert.equal(fixture.requests[1].intent.throttle,0);
-  fixture.requests[1].resolve({accepted:true});await recovered;
-  assert(fixture.blocked.has('ArrowUp'));
 });
 
 test('lost critical view sends neutral without disconnecting or clearing the profile', async () => {
@@ -2095,14 +2080,12 @@ test('negotiated WSS logout cannot confirm across a transport epoch change', asy
   assert.equal((await exit).confirmed,false);assert.match(fixture.context.statusPanel.textContent,/安全退出未确认/);
 });
 
-test('shipped logout rejects old sequence, old source feedback and untrusted clock then accepts only fresh current evidence', async()=>{
+test('shipped logout rejects old sequence and old source feedback then accepts monotonic fresh evidence even without wall-clock sync', async()=>{
   const fixture=logoutPageFixture();const exit=fixture.context.logout();await fixture.settle();
   fixture.telemetry({control_status_seq:50});await fixture.advanceTo(1100);assert(!fixture.calls.some(call=>call.post));
   fixture.telemetry({control_status_seq:51,sent_at_utc_ms:100900});await fixture.advanceTo(1200);assert(!fixture.calls.some(call=>call.post));
   fixture.context.latestRuntimeStatus.time_sync.synchronized=false;fixture.telemetry({control_status_seq:52});
-  await fixture.advanceTo(1300);assert(!fixture.calls.some(call=>call.post));
-  fixture.context.latestRuntimeStatus.time_sync.synchronized=true;fixture.telemetry({control_status_seq:53});
-  await fixture.advanceTo(1400);assert.equal((await exit).confirmed,true);
+  await fixture.advanceTo(1300);assert.equal((await exit).confirmed,true);
 });
 
 test('shipped logout leaves a replacement session and peer untouched', async()=>{
@@ -2149,7 +2132,8 @@ test('logout feedback helper requires complete new CAN evidence and never substi
     assert.equal(judge({...message,...changed}).confirmed,false,JSON.stringify(changed));
   }
   assert.equal(logic.safeLogoutFeedback(request,message,1000,1601,101601).confirmed,false);
-  assert.equal(logic.safeLogoutFeedback(request,message,1000,1000,null).confirmed,false);
+  assert.equal(logic.safeLogoutFeedback(request,message,1000,1000,null).confirmed,true);
+  assert.equal(logic.safeLogoutFeedback(request,message,1000,1601,null).confirmed,false);
 });
 
 test('ordinary writes are frozen during logout while a legal ESTOP remains dispatchable',async()=>{

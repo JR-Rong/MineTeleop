@@ -292,9 +292,8 @@ inline void validate(const VehicleConfig& config) {
 // but is not remote mock/CAN containment evidence.
 inline void validate_mock_control(const VehicleConfig& config) {
   if (!config.runtime.control_enabled || !config.vehicle_id.starts_with("test_bench_") ||
-      !config.field_safety.require_time_sync || config.field_safety.max_time_sync_uncertainty_ms > 25 ||
       config.field_safety.max_time_sync_uncertainty_ms < 0)
-    throw std::invalid_argument("requires isolated mock control and the 25ms clock limit");
+    throw std::invalid_argument("requires isolated mock control");
   const auto cameras = config.enabled_cameras();
   if (cameras.size() != 2 || std::any_of(cameras.begin(), cameras.end(), [](const auto& camera) {
         return !camera.critical_for_control;

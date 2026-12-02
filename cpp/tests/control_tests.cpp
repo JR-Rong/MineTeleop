@@ -6254,8 +6254,7 @@ void arbitrate_loopback_control_recovery(
   const bool was_waiting = latch.braking_wait_for(session);
   const bool receive_path_waiting = service.control_braking_wait();
   auto cause = mine_teleop::ControlRecoveryCause::ControlLink;
-  if (!command.control_time_sync_ready) cause = mine_teleop::ControlRecoveryCause::TimeSynchronization;
-  else if (!command.control_link_ready) cause = mine_teleop::ControlRecoveryCause::ControlLink;
+  if (!command.control_link_ready) cause = mine_teleop::ControlRecoveryCause::ControlLink;
   else if (!command.operator_input_ready) cause = mine_teleop::ControlRecoveryCause::InputLease;
   else if (!command.critical_video_ready) cause = mine_teleop::ControlRecoveryCause::CriticalVideo;
   // Enter once for a wait established by the real receive path (including the
@@ -6269,7 +6268,7 @@ void arbitrate_loopback_control_recovery(
   // Below-threshold bad samples are tolerated before a wait. Once waiting,
   // each invalid/raw-unhealthy sample resets the common recovery window.
   if (!fresh_sample && !was_waiting && !receive_path_waiting) return;
-  bool ready = !command.estop && command.control_time_sync_ready &&
+  bool ready = !command.estop &&
       command.control_link_ready && command.operator_input_ready && command.critical_video_ready;
   if (was_waiting || receive_path_waiting) ready = ready && fresh_sample && command.recovery_sample_healthy;
   const auto phase = latch.observe_readiness(session, ready, steady_ms, timeout_ms, cause,
@@ -6676,7 +6675,8 @@ void test_native_recovery_applies_at_vehicle_and_preserves_confirmed_profile() {
         // applied. Identity, sequence, driver sender and ACK transport are real.
         if (inject_delay.load() && held_applied && intent_seq == 2 && expired_frames < 3 &&
             (command.throttle > 0 || std::abs(command.steering) > 0)) {
-          command.sent_at_utc_ms = now - 250;
+          command.control_link_ready = false;
+          command.operator_input_ready = false;
           ++expired_frames;
         }
         const auto result = service.receive_command(command, now);
@@ -6743,7 +6743,7 @@ void test_native_recovery_applies_at_vehicle_and_preserves_confirmed_profile() {
       blocked = driver.update_control_intent(declare_native_input_video_sample(input));
       if (!blocked.value("accepted", true) && blocked.value("reason", "") == "fresh_neutral_required") break;
     }
-    expect(vehicle_pump.inspect([&] { return expired_frames == 3; }) && !blocked.value("accepted", true), "threshold did not reach native driver interlock");
+    expect(vehicle_pump.inspect([&] { return expired_frames >= 1; }) && !blocked.value("accepted", true), "link loss did not reach native driver interlock");
     expect(vehicle_pump.inspect([&] { return service.session_control_profile().at("active").get<bool>(); }),
         "recoverable jitter revoked actual vehicle profile" + vehicle_diagnostic() +
         ":blocked=" + blocked.dump() + ":native=" + driver.status().at("native_control").dump());

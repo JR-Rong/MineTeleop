@@ -90,7 +90,7 @@ field_safety:
   max_speed_kph: 40
   require_can_feedback_before_control: true
   require_local_estop_reset: true
-  require_time_sync: true
+  require_time_sync: false
 
 vehicle_adapter:
   type: mock

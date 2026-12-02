@@ -31,7 +31,7 @@ struct DriverConsoleTransportTestAccess {
     const bool timely = result.wait_for(std::chrono::seconds(1)) == std::future_status::ready;
     state_lock.unlock(); control_lock.unlock(); signal_lock.unlock();
     const auto value = result.get();
-    return timely && !value.clock.synchronized && !value.readiness.ready;
+    return timely && !value.clock.synchronized;
   }
   static bool status_does_not_wait_for_signaling(DriverConsoleRuntime& runtime) {
     std::unique_lock lock(runtime.signaling_websocket_mutex_);

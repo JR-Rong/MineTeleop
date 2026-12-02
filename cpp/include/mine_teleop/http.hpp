@@ -121,39 +121,6 @@ struct TimeSyncStatus {
   [[nodiscard]] bool acceptable(int max_uncertainty_ms) const;
 };
 
-struct TimeSyncReadinessState {
-  bool ready{false};
-  bool latest_candidate_healthy{false};
-  bool has_trusted_anchor{false};
-  bool candidate_timed_out{true};
-  bool anchor_timed_out{true};
-  int consecutive_anomalies{0};
-  std::uint64_t candidate_generation{0};
-  std::uint64_t bad_cohort_revision{0};
-  std::uint64_t brake_cohort_revision{0};
-  bool classification_policy_matches{false};
-  std::int64_t last_candidate_steady_ms{0};
-  std::int64_t no_new_candidate_timeout_ms{0};
-  [[nodiscard]] Json to_json() const;
-};
-
-class TimeSyncReadinessGate {
- public:
-  // Independent absence deadline derived from the configured refresh schedule
-  // plus one complete bounded cohort and its maximum recovery poll interval.
-  // This is a scheduling budget, not permission to change UTC uncertainty.
-  [[nodiscard]] static std::int64_t candidate_timeout_ms(
-      int refresh_interval_ms, int sample_count, int http_timeout_ms = 500, int poll_max_ms = 500);
-  TimeSyncReadinessState observe(const TimeSyncStatus& candidate, int max_uncertainty_ms,
-                                std::int64_t now_steady_ms, std::int64_t no_new_candidate_timeout_ms);
-  void reset();
-
- private:
-  std::mutex mutex_;
-  TimeSyncReadinessState state_;
-  bool has_observed_candidate_{false};
-};
-
 // Dependency injection keeps clock-step regressions deterministic without
 // changing the host clock. The production default uses system/steady clocks.
 struct TimeSyncClockSource {

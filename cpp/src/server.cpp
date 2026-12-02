@@ -1459,9 +1459,7 @@ function driverTimeSyncReady(){
       Number(sync.uncertainty_ms)>=0&&Number(sync.uncertainty_ms)<=(Number.isFinite(limit)?limit:100)
 }
 function driverControlTimeSyncReady(){
-  // The native gate owns three-candidate tolerance and absence deadlines.
-  // Raw clock trust still owns UTC displays and source-age calculations.
-  return (latestRuntimeStatus.time_sync_readiness||{}).ready===true
+  return true
 }
 function nativeIntentEnvelope(outgoing){
   const viewHealth=driverCriticalVideoHealth();
@@ -6351,16 +6349,10 @@ bool DriverConsoleRuntime::send_native_control_sample(std::stop_token stop) {
     command.transient_hold_capable = transient_tolerance_ms > 0;
     command.critical_video_transient = command.transient_hold_capable && !command.critical_video_ready &&
         sample.intent.critical_video_transient;
-    const auto time_readiness = time_sync_readiness_gate_.observe(
-        clock_.status(), config_.max_time_sync_uncertainty_ms, monotonic_now_ms(),
-        TimeSyncReadinessGate::candidate_timeout_ms(config_.time_sync_interval_ms, config_.time_sync_samples));
-    command.control_time_sync_ready = time_readiness.ready;
-    command.recovery_sample_healthy = time_readiness.latest_candidate_healthy &&
+    command.control_time_sync_ready = true;
+    command.recovery_sample_healthy =
         sample.refresh_sample_healthy && (config_.mock_control_diagnostic || sample.intent.critical_video_sample_healthy);
     command.operator_input_ready = sample.fresh;
-    if (!command.control_time_sync_ready && !command.estop) {
-      command.throttle = command.steering = 0.0;
-    }
     command.operator_active = wire_intent_fresh &&
         !sample.intent.estop && !sample.intent.is_neutral();
     command.control_token = control_token;
@@ -6406,7 +6398,7 @@ bool DriverConsoleRuntime::send_native_control_sample(std::stop_token stop) {
     if (native_control_observation_state_) native_control_observation_state_->begin(ControlObservationPhase::Connect, sequence);
     bool direct_continuation = false;
     { std::lock_guard lock(control_signaling_websocket_mutex_);
-      direct_continuation = !command.estop && direct_control_continuation_available_locked() && command.control_time_sync_ready && command.recovery_sample_healthy; }
+      direct_continuation = !command.estop && direct_control_continuation_available_locked() && command.recovery_sample_healthy; }
     if (!direct_continuation && !connect_control_signaling_websocket(
             session,
             driver_token,
@@ -6537,12 +6529,12 @@ bool DriverConsoleRuntime::send_native_control_sample(std::stop_token stop) {
       if (control_transport_sender_.observe(dc_ready, current_media_attempt, monotonic_ms, recovery_timeout_ms))
         retire_control_dc_locked();
       control_transport_sender_.observe_wss_upgrade_idle(sample,
-          dc_ready && !control_signaling_ack_recovery_.waiting() && command.control_time_sync_ready &&
+          dc_ready && !control_signaling_ack_recovery_.waiting() &&
               command.recovery_sample_healthy,
           monotonic_ms);
       control_transport_sender_.observe_mock_idle_reprobe(
           detail::mock_idle_reprobe_eligible(config_.mock_idle_direct_reprobe, dc_ready,
-              control_signaling_ack_recovery_.waiting(), sample, command.control_time_sync_ready),
+              control_signaling_ack_recovery_.waiting(), sample, true),
           sample.ui_control_epoch, monotonic_ms);
       if (dc_ready && !control_signaling_ack_recovery_.waiting() &&
           control_transport_sender_.consider_dc(current_media_attempt, monotonic_ms, recovery_timeout_ms)) {
@@ -6658,7 +6650,6 @@ bool DriverConsoleRuntime::send_native_control_sample(std::stop_token stop) {
           {"input", sample.refresh_bad_sample_revision, sample.refresh_brake_revision},
           {"video:" + sample.owner_ui_instance_id, config_.mock_control_diagnostic ? 0 : sample.intent.critical_video_bad_sample_revision,
               config_.mock_control_diagnostic ? 0 : sample.intent.critical_video_brake_revision},
-          {"clock", time_readiness.bad_cohort_revision, time_readiness.brake_cohort_revision},
           {"ack", control_signaling_ack_recovery_.bad_sample_revision(),
               control_signaling_ack_recovery_.brake_sample_revision()},
           {"dc_ack", control_dc_ack_recovery_.bad_sample_revision(), control_dc_ack_recovery_.brake_sample_revision()}});
@@ -8563,11 +8554,7 @@ Json DriverConsoleRuntime::update_control_intent(const Json& input, const HttpRe
 }
 
 DriverTimeSyncSnapshot DriverConsoleRuntime::time_sync_snapshot() {
-  auto clock = clock_.status();
-  auto readiness = time_sync_readiness_gate_.observe(clock,
-      config_.max_time_sync_uncertainty_ms, monotonic_now_ms(),
-      TimeSyncReadinessGate::candidate_timeout_ms(config_.time_sync_interval_ms, config_.time_sync_samples));
-  return {std::move(clock), std::move(readiness)};
+  return {clock_.status()};
 }
 
 Json DriverConsoleRuntime::status(bool omit_signaling_socket) {
@@ -8775,10 +8762,6 @@ Json DriverConsoleRuntime::status(bool omit_signaling_socket) {
          native_control_last_ack_cloud_received_at_utc_ms_.load()},
         {"last_error", native_control_last_error}}},
       {"time_sync", clock_.status().to_json()},
-      {"time_sync_readiness", time_sync_readiness_gate_.observe(clock_.status(),
-          config_.max_time_sync_uncertainty_ms, monotonic_now_ms(),
-          TimeSyncReadinessGate::candidate_timeout_ms(config_.time_sync_interval_ms,
-              config_.time_sync_samples)).to_json()},
       {"webrtc_metrics", webrtc_metrics_},
       {"last_signaling_messages", signaling_messages_},
       {"authorized_vehicles", authorized_vehicles_},

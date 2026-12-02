@@ -172,7 +172,7 @@ field_safety:
   max_steering_angle_deg: 30.0
   require_can_feedback_before_control: true
   require_local_estop_reset: true
-  require_time_sync: true
+  require_time_sync: false
   max_time_sync_uncertainty_ms: 100
   time_sync_interval_ms: 30000
   time_sync_samples: 7

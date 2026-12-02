@@ -2119,10 +2119,6 @@ struct VehicleMediaRuntime::Impl {
             std::memory_order_relaxed);
       }
       const auto received_at_ms = control_mutex_acquired_at_utc_ms;
-      if (!command.estop && config.field_safety.require_time_sync &&
-          !vehicle_time_readiness().ready) {
-        control_service->set_control_braking_wait(true, received_at_ms, ControlRecoveryCause::TimeSynchronization);
-      }
       const auto receive_apply_started_at_utc_ms = signaling.now_ms();
       const auto receive_apply_started_monotonic_ms = steady_now_ms();
       ReceiveResult result;
@@ -2166,7 +2162,7 @@ struct VehicleMediaRuntime::Impl {
       }
       std::uint64_t rearm_status_seq = 0;
       if (config.runtime.control_log_commands &&
-          (result.reason == "command_age_exceeded" || result.reason == "command_gap_exceeded" ||
+          (result.reason == "command_gap_exceeded" ||
            result.issue_code == "control_input_rearm_required")) {
         const auto timing = control_service->control_timing(received_at_ms);
         enqueue_control_trace({{"stage", "control_timing_decision"}, {"session_id", command.session_id},
@@ -3288,15 +3284,7 @@ struct VehicleMediaRuntime::Impl {
     }
   }
 
-  [[nodiscard]] TimeSyncReadinessState vehicle_time_readiness() const {
-    return vehicle_time_sync_readiness_gate.observe(signaling.time_sync_status(),
-        config.field_safety.max_time_sync_uncertainty_ms, steady_now_ms(),
-        TimeSyncReadinessGate::candidate_timeout_ms(config.field_safety.time_sync_interval_ms,
-            config.field_safety.time_sync_samples));
-  }
-
   [[nodiscard]] bool critical_cameras_ready() const {
-    if (config.field_safety.require_time_sync && !vehicle_time_readiness().ready) return false;
     if (control_recovery_latch->braking_wait_for(signaling.session_id())) return false;
     return std::all_of(lanes.begin(), lanes.end(), [&](const auto& lane) {
       return !lane->camera.critical_for_control ||
@@ -3547,7 +3535,6 @@ struct VehicleMediaRuntime::Impl {
               control_service->control_timing(signaling.now_ms()).value("consecutive_late_frames", 0) == 0;
         if (!control_service->operator_input_ready()) { ready = false; cause = ControlRecoveryCause::InputLease; }
         if (!control_service->driver_control_link_ready()) { ready = false; cause = ControlRecoveryCause::ControlLink; }
-        if (!control_service->driver_time_sync_ready()) { ready = false; cause = ControlRecoveryCause::TimeSynchronization; }
       }
     }
     // Report hold transitions now: the startup-grace return below must not drop events
@@ -3560,13 +3547,6 @@ struct VehicleMediaRuntime::Impl {
           escalated ? "The link or video did not recover within the hold limit; follow the braking-wait guidance."
                     : "No action is required.",
           true, std::move(event));
-    }
-    const auto time_readiness = vehicle_time_readiness();
-    if (config.field_safety.require_time_sync)
-      revisions.push_back({"clock", time_readiness.bad_cohort_revision, time_readiness.brake_cohort_revision});
-    if (config.field_safety.require_time_sync &&
-        (!time_readiness.ready || ((was_waiting || receive_path_waiting) && !time_readiness.latest_candidate_healthy))) {
-      ready = false; cause = ControlRecoveryCause::TimeSynchronization;
     }
     if (receive_path_waiting && !was_waiting)
       static_cast<void>(control_recovery_latch->observe_recovery(signaling.session_id(), false,
@@ -4980,34 +4960,28 @@ struct VehicleMediaRuntime::Impl {
     if (capture_interval_ms < 0) throw std::invalid_argument("capture interval must be non-negative");
     failover_count = 0;
     last_negotiation_warning.clear();
-    TimeSyncStatus initial_time_sync;
     try {
-      initial_time_sync = signaling.synchronize_time(config.field_safety.time_sync_samples, config.field_safety.max_time_sync_uncertainty_ms);
+      const auto initial_time_sync = signaling.synchronize_time(
+          config.field_safety.time_sync_samples, config.field_safety.max_time_sync_uncertainty_ms);
+      if (!initial_time_sync.acceptable(config.field_safety.max_time_sync_uncertainty_ms)) {
+        emit_diagnostic(
+            "vehicle_media_time_sync_degraded",
+            "media_time_sync_uncertainty_exceeded",
+            "time_sync",
+            "wall-clock uncertainty exceeds advisory budget; steady_clock owns realtime safety",
+            "Time sync is diagnostic only; inspect network RTT if log timestamps drift.",
+            true,
+            {{"uncertainty_ms", initial_time_sync.uncertainty_ms},
+             {"limit_ms", config.field_safety.max_time_sync_uncertainty_ms}});
+      }
     } catch (const std::exception& error) {
       emit_diagnostic(
-          "vehicle_media_time_sync_failed",
+          "vehicle_media_time_sync_degraded",
           "media_initial_time_sync_failed",
           "time_sync",
           error.what(),
-          "Check signaling-server reachability and system clock/network latency.",
+          "Time sync is diagnostic only; realtime control uses steady_clock.",
           true);
-      throw;
-    }
-    if (config.field_safety.require_time_sync &&
-        !initial_time_sync.acceptable(config.field_safety.max_time_sync_uncertainty_ms)) {
-      emit_diagnostic(
-          "vehicle_media_time_sync_failed",
-          "media_time_sync_uncertainty_exceeded",
-          "time_sync",
-          "uncertainty exceeds configured field-safety limit",
-          "Stabilize network time synchronization before enabling teleoperation.",
-          true,
-          {{"uncertainty_ms", initial_time_sync.uncertainty_ms},
-           {"limit_ms", config.field_safety.max_time_sync_uncertainty_ms},
-           {"time_sync", initial_time_sync.to_json(true)}});
-      throw std::runtime_error(
-          "media time synchronization uncertainty " + std::to_string(initial_time_sync.uncertainty_ms) +
-          "ms exceeds limit " + std::to_string(config.field_safety.max_time_sync_uncertainty_ms) + "ms");
     }
     try {
       signaling.register_online();
@@ -5172,7 +5146,7 @@ struct VehicleMediaRuntime::Impl {
             preserve_direct = direct_authority.valid(now) && control_transport_fence.path() == detail::ControlPath::DataChannel &&
                 control_link_open && !control_inhibited && control_service_started && control_service &&
                 control_service->safety_state() == SafetyState::ControlActive && last > 0 && now >= last &&
-                now - last < config.control.degraded_timeout_ms && vehicle_time_readiness().ready;
+                now - last < config.control.degraded_timeout_ms;
           }
           if (!preserve_direct) {
           emit_diagnostic(
@@ -5498,7 +5472,6 @@ struct VehicleMediaRuntime::Impl {
   VehicleConfig config;
   MediaSignalingClient signaling;
   std::shared_ptr<SessionControlRecoveryLatch> control_recovery_latch;
-  mutable TimeSyncReadinessGate vehicle_time_sync_readiness_gate;
   int frame_timeout_ms;
   std::optional<std::string> forced_codec;
   int simulate_primary_failure_after_frames;

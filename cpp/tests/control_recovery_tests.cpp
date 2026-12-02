@@ -76,7 +76,7 @@ void test_real_vehicle_brake_heartbeats_release_then_new_press() {
   for (std::int64_t now = 6050; now <= 6350; now += 50) {
     expect(service.receive_command(command(seq++, now), now).accepted, "healthy neutral heartbeat failed");
     const bool healthy = service.driver_critical_video_ready() && service.operator_input_ready() &&
-        service.driver_control_link_ready() && service.driver_time_sync_ready() && service.recovery_samples_healthy();
+        service.driver_control_link_ready() && service.recovery_samples_healthy();
     const auto phase = latch.observe_recovery("session-001", healthy, now, 5000);
     if (now < 6350) expect(phase == Phase::BrakingWait, "shared healthy window ended early");
     else expect(phase == Phase::Recovered, "shared healthy window did not recover");
@@ -136,15 +136,10 @@ void test_raw_sample_wire_false_and_wrong_type_are_not_promoted_to_health() {
 // Drive each production producer, deliberately omit the intermediate bad
 // snapshot, then feed the same revision fence used by the media enforcer.
 struct RecoveryProducers {
-  std::int64_t steady_ms{1000};
-  SynchronizedClock clock{TimeSyncClockSource{
-      [this] { return 1791943484483LL + steady_ms; },
-      [this] { return std::chrono::steady_clock::time_point(std::chrono::milliseconds(steady_ms)); }}};
-  TimeSyncReadinessGate time_gate;
-  NativeControlIntentStore input{200};
-  NativeControlIntent neutral;
+  NativeControlIntentStore input{150};
   detail::NativeControlAckRecovery ack;
   detail::MediaSampleAnomalies video;
+  NativeControlIntent neutral;
   std::uint64_t ack_seq{1}, video_seq{1};
   std::int64_t input_received_ms{1};
   RecoveryProducers() {
@@ -153,15 +148,6 @@ struct RecoveryProducers {
     expect(input.update(neutral, input_received_ms).accepted, "producer neutral input failed");
     static_cast<void>(ack.note_ack_progress(1, ack_seq, 1, 5000));
     expect(video.observe(video_seq, true), "producer video baseline failed");
-    sync(2);
-  }
-  void sync(int duration_ms) {
-    static_cast<void>(clock.synchronize([&](std::int64_t sent) {
-      const auto receive = 1791943484483LL + steady_ms + duration_ms / 2;
-      steady_ms += duration_ms;
-      return HttpResponse{200, Json{{"client_send_ms", sent}, {"server_receive_ms", receive},
-          {"server_send_ms", receive}}.dump(), {}};
-    }, 3, 25));
   }
   void bad_then_normal(int category, int bad_count) {
     for (int index = 0; index < bad_count; ++index) {
@@ -171,31 +157,28 @@ struct RecoveryProducers {
             "aged refresh was treated as valid");
       } else if (category == 1) {
         static_cast<void>(ack.note_ack_progress(100 + index, ++ack_seq, 300, 5000));
-      } else if (category == 2) {
+      } else {
         expect(video.observe(++video_seq, false), "new bad video was ignored");
-      } else sync(80);
+      }
     }
     if (category == 0) {
       input_received_ms += 300;
       expect(input.update(neutral, input_received_ms, 1).accepted, "new normal refresh did not clear its category");
     } else if (category == 1) static_cast<void>(ack.note_ack_progress(200, ++ack_seq, 1, 5000));
-    else if (category == 2) expect(video.observe(++video_seq, true), "normal video was ignored");
-    else sync(2);
+    else expect(video.observe(++video_seq, true), "normal video was ignored");
   }
   std::vector<ReadinessSampleRevision> revisions() {
     const auto latest_input = input.sample(input_received_ms);
-    const auto latest_time = time_gate.observe(clock.status(), 25, steady_ms, 100000);
     expect(latest_input.refresh_sample_healthy && ack.latest_sample_healthy() &&
-        video.consecutive() == 0 && latest_time.latest_candidate_healthy,
+        video.consecutive() == 0,
         "fixture final snapshots were not actually normal");
     return {{"input", latest_input.refresh_bad_sample_revision, latest_input.refresh_brake_revision},
         {"ack", ack.bad_sample_revision(), ack.brake_sample_revision()},
-        {"video", video.bad_sample_revision(), video.brake_sample_revision()},
-        {"clock", latest_time.bad_cohort_revision, latest_time.brake_cohort_revision}};
+        {"video", video.bad_sample_revision(), video.brake_sample_revision()}};
   }
 };
 void test_four_producer_histories_reset_once_without_combining_categories() {
-  for (int category = 0; category < 4; ++category) {
+  for (int category = 0; category < 3; ++category) {
     RecoveryProducers producer;
     SessionControlRecoveryLatch latch;
     expect(!latch.enter_session("scope"), "new scope inhibited");
@@ -218,8 +201,8 @@ void test_four_producer_histories_reset_once_without_combining_categories() {
   RecoveryProducers producer;
   ReadinessRevisionFence fence;
   static_cast<void>(fence.observe(producer.revisions()));
-  for (int category = 0; category < 4; ++category) producer.bad_then_normal(category, 1);
-  expect(!fence.observe(producer.revisions()).brake, "four independent single faults were combined into a third fault");
+  for (int category = 0; category < 3; ++category) producer.bad_then_normal(category, 1);
+  expect(!fence.observe(producer.revisions()).brake, "independent single faults were combined into a third fault");
 }
 void test_coalesced_third_sample_still_withdraws_and_wire_revisions_are_required() {
   RecoveryProducers producer;
