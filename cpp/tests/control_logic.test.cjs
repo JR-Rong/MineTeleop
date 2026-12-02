@@ -5,7 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 const logic = require('../web/control_logic.js');
-const controlPageSource = fs.readFileSync(path.join(__dirname, '../src/server.cpp'), 'utf8');
+const controlPageSource = fs.readFileSync(path.join(__dirname, '../web/console_page.html'), 'utf8');
 
 let passed = 0;
 let failed = 0;

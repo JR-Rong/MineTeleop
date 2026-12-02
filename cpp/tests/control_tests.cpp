@@ -2400,6 +2400,27 @@ std::string read_text_file(const std::filesystem::path& path) {
   return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
 }
 
+std::string read_vehicle_media_sources() {
+  std::string combined;
+  for (const auto* rel : {
+           "cpp/src/vehicle_signaling_client.cpp",
+           "cpp/src/vehicle_control_link.cpp",
+           "cpp/src/vehicle_control_recovery.cpp",
+           "cpp/src/vehicle_gst_pipeline.cpp",
+           "cpp/src/vehicle_media_internal.hpp",
+       }) {
+    combined += read_text_file(rel);
+    combined += '\n';
+  }
+  for (const std::string_view qualifier : {"VehicleMediaRuntime::Impl::", "MediaSignalingClient::"}) {
+    std::size_t pos = 0;
+    while ((pos = combined.find(qualifier, pos)) != std::string::npos) {
+      combined.erase(pos, qualifier.size());
+    }
+  }
+  return combined;
+}
+
 std::string cpp_function_contract(
     std::string_view source,
     std::string_view signature) {
@@ -2419,7 +2440,7 @@ std::string cpp_function_contract(
 }
 
 void test_vehicle_control_status_sequence_stays_monotonic_during_delayed_adapter_start() {
-  const auto source = read_text_file("cpp/src/webrtc_media.cpp");
+  const auto source = read_vehicle_media_sources();
   const auto start_service = cpp_function_contract(source, "[[nodiscard]] bool start_control_service()");
   const auto configure_channel = cpp_function_contract(source, "void configure_control_data_channel()");
   const auto send_status = cpp_function_contract(source, "void send_vcu_handshake_status_locked(std::string_view result)");
@@ -2457,7 +2478,7 @@ void test_vehicle_control_status_sequence_stays_monotonic_during_delayed_adapter
 }
 
 void test_stale_control_data_channel_callbacks_are_fail_silent() {
-  const auto source = read_text_file("cpp/src/webrtc_media.cpp");
+  const auto source = read_vehicle_media_sources();
   const auto handler = cpp_function_contract(source, "void handle_control_message(");
   const auto profile_begin = handler.find(
       "if (message.value(\"type\", \"\") == \"session_control_profile\")");
@@ -2498,8 +2519,8 @@ void test_stale_control_data_channel_callbacks_are_fail_silent() {
 }
 
 void test_vehicle_native_signaling_control_transport_is_single_path() {
-  const auto source = read_text_file("cpp/src/webrtc_media.cpp");
-  const auto server_source = read_text_file("cpp/src/server.cpp");
+  const auto source = read_vehicle_media_sources();
+  const auto server_source = read_text_file("cpp/src/signaling_service.cpp");
   const auto handler = cpp_function_contract(source, "void handle_control_message(");
   const auto process_signaling = cpp_function_contract(source, "void process_signaling()");
   const auto native_control_websocket_url = cpp_function_contract(
@@ -2866,7 +2887,7 @@ void test_vehicle_native_signaling_control_transport_is_single_path() {
 }
 
 void test_driver_native_control_session_snapshot_and_backoff_contract() {
-  const auto source = read_text_file("cpp/src/server.cpp");
+  const auto source = read_text_file("cpp/src/driver_console_runtime.cpp");
   const auto send_sample = cpp_function_contract(
       source,
       "bool DriverConsoleRuntime::send_native_control_sample(std::stop_token stop)");
@@ -3055,7 +3076,7 @@ void test_native_control_acknowledgement_window_tracks_oldest_pending_packet() {
 }
 
 void test_vehicle_control_command_trace_is_bounded_async_and_timed() {
-  const auto source = read_text_file("cpp/src/webrtc_media.cpp");
+  const auto source = read_vehicle_media_sources();
   const auto handler = cpp_function_contract(source, "void handle_control_message(");
   const auto enqueue = cpp_function_contract(source, "void enqueue_control_trace(");
   const auto worker = cpp_function_contract(source, "void control_trace_worker_loop_impl()");
@@ -3198,7 +3219,7 @@ void test_vehicle_control_command_trace_is_bounded_async_and_timed() {
 }
 
 void test_structured_control_rejection_is_safe_and_rate_limited() {
-  const auto source = read_text_file("cpp/src/webrtc_media.cpp");
+  const auto source = read_vehicle_media_sources();
   const auto handler = cpp_function_contract(source, "void handle_control_message(");
   const auto sender = cpp_function_contract(
       source,
@@ -8753,7 +8774,7 @@ int main(int argc, char** argv) {
     if (runtime_only && source_contracts.contains(name)) {
       ++blocked;
       std::cout << "[BLOCKED] " << name
-                << ": source-contract requires cpp/src/server.cpp or cpp/src/webrtc_media.cpp; runtime-only mode excludes source inspection\n";
+                << ": source-contract requires server or vehicle media source files; runtime-only mode excludes source inspection\n";
       continue;
     }
     try {

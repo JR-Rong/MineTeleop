@@ -26,8 +26,9 @@ and camera bridge entry points do not require Python.
   native JPEG test frames.
 - `cpp/src/video.cpp`: unified hardware `VideoEncoder` selection with NVIDIA
   NVENC first and Intel VAAPI second.
-- `cpp/src/webrtc_media.cpp`: multi-camera WebRTC/SRTP publishing and
-  encoded-packet MP4 segmentation.
+- `cpp/src/vehicle_signaling_client.cpp`, `cpp/src/vehicle_control_link.cpp`,
+  `cpp/src/vehicle_control_recovery.cpp`, `cpp/src/vehicle_gst_pipeline.cpp`:
+  modular multi-camera WebRTC/SRTP publishing, control transport, and recovery.
 - `cpp/src/upload.cpp`: atomic sidecar scanning, SHA-256 verification,
   bandwidth limiting, and resumable local archive upload.
 - `cpp/bridges/mvs_camera_bridge.cpp`: optional Hikrobot MVS bridge.

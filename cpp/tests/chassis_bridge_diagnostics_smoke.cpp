@@ -74,30 +74,12 @@ void expect(bool condition, const std::string& message) {
   if (!condition) throw std::runtime_error(message);
 }
 
-MineTeleopChassisOpenConfigV2 valid_v2_config(
+MineTeleopChassisOpenConfigV4 valid_v4_config(
     const char* can_interface,
-    int control_timeout_ms = 800) {
+    int control_timeout_ms = 800,
+    double motor_torque_rise_rate_nm_per_s = 0.0) {
   return {
-      sizeof(MineTeleopChassisOpenConfigV2),
-      can_interface,
-      41.25,
-      10.0,
-      control_timeout_ms,
-      200,
-      1.0,
-      0.2,
-      0.0,
-      100.0,
-      100,
-      1.0,
-  };
-}
-
-MineTeleopChassisOpenConfigV3 valid_v3_config(
-    const char* can_interface,
-    int control_timeout_ms = 800) {
-  return {
-      sizeof(MineTeleopChassisOpenConfigV3),
+      sizeof(MineTeleopChassisOpenConfigV4),
       can_interface,
       300.0,
       10.0,
@@ -110,62 +92,19 @@ MineTeleopChassisOpenConfigV3 valid_v3_config(
       100,
       1.0,
       100.0,
-  };
-}
-
-MineTeleopChassisOpenConfigV4 valid_v4_config(
-    const char* can_interface,
-    int control_timeout_ms = 800,
-    double motor_torque_rise_rate_nm_per_s = 0.0) {
-  const auto v3 = valid_v3_config(can_interface, control_timeout_ms);
-  return {
-      sizeof(MineTeleopChassisOpenConfigV4),
-      v3.can_interface,
-      v3.full_scale_motor_torque_nm,
-      v3.hard_speed_limit_mps,
-      v3.control_timeout_ms,
-      v3.speed_feedback_timeout_ms,
-      v3.speed_pid_kp,
-      v3.speed_pid_ki,
-      v3.speed_pid_kd,
-      v3.speed_pid_derivative_filter_tau_ms,
-      v3.speed_pid_max_dt_ms,
-      v3.hard_overspeed_margin_mps,
-      v3.max_ordinary_brake_pressure_bar,
       motor_torque_rise_rate_nm_per_s,
   };
 }
 
-MineTeleopChassisRuntimeControlConfigV1 valid_legacy_runtime_control_config(
-    std::uint64_t revision,
-    double target_speed_limit_mps,
-    double max_motor_torque_nm,
-    double max_brake_pressure_bar) {
-  return {
-      sizeof(MineTeleopChassisRuntimeControlConfigV1),
-      MINE_TELEOP_CHASSIS_LEGACY_SESSION_CONTROL_PROFILE_VERSION,
-      revision,
-      target_speed_limit_mps,
-      max_motor_torque_nm,
-      max_brake_pressure_bar,
-      1.0,
-      1.0,
-      0.2,
-      0.0,
-      100.0,
-      100,
-      0U,
-  };
-}
-
-MineTeleopChassisRuntimeControlConfigV2 valid_runtime_control_config(
+MineTeleopChassisRuntimeControlConfigV3 valid_runtime_control_config(
     std::uint64_t revision,
     double target_speed_limit_mps,
     double max_motor_torque_nm,
     double max_brake_pressure_bar,
-    double motor_torque_rise_rate_nm_per_s = 0.0) {
+    double motor_torque_rise_rate_nm_per_s = 0.0,
+    int parking_idle_timeout_ms = 1000) {
   return {
-      sizeof(MineTeleopChassisRuntimeControlConfigV2),
+      sizeof(MineTeleopChassisRuntimeControlConfigV3),
       MINE_TELEOP_CHASSIS_SESSION_CONTROL_PROFILE_VERSION,
       revision,
       target_speed_limit_mps,
@@ -179,6 +118,8 @@ MineTeleopChassisRuntimeControlConfigV2 valid_runtime_control_config(
       100,
       0U,
       motor_torque_rise_rate_nm_per_s,
+      parking_idle_timeout_ms,
+      0U,
   };
 }
 
@@ -295,6 +236,17 @@ void complete_runtime_arming_to_ready(int drive_gear) {
   expect(
       wait_for_handshake_state(MINE_TELEOP_VCU_READY),
       "runtime did not become Ready");
+  std::this_thread::sleep_for(std::chrono::milliseconds(25));
+  const std::array<double, 4> neutral_steering{};
+  expect(
+      mine_teleop_chassis_apply_state(
+          drive_gear, 0.0, 0.0, neutral_steering.data(), neutral_steering.size()) == 0,
+      "post-Ready active intent priming failed");
+  std::this_thread::sleep_for(std::chrono::milliseconds(25));
+  expect(
+      mine_teleop_chassis_update_feedback(&feedback) == 0,
+      "post-Ready parking release feedback injection failed");
+  std::this_thread::sleep_for(std::chrono::milliseconds(25));
 }
 
 void drive_runtime_disarm_phase(
@@ -691,7 +643,7 @@ void test_runtime_traction_diagnostics() {
   expect(mine_teleop_chassis_update_feedback(&feedback) == 0, "diagnostic parked feedback failed");
   auto profile = valid_runtime_control_config(1, 5.0, 300.0, 100.0);
   MineTeleopChassisRuntimeControlResultV1 profile_result{};
-  expect(mine_teleop_chassis_configure_runtime_control_v2(&profile, &profile_result) == 0,
+  expect(mine_teleop_chassis_configure_runtime_control_v3(&profile, &profile_result) == 0,
          "diagnostic runtime profile failed");
   std::array<double, 4> steering{};
   expect(mine_teleop_chassis_request_parallel_handshake() == 0 &&
@@ -895,20 +847,13 @@ int main(int argc, char** argv) {
     }
     expect(
         mine_teleop_chassis_abi_version() == 6U &&
-            mine_teleop_chassis_open_config_v2_size() ==
-                sizeof(MineTeleopChassisOpenConfigV2) &&
-            mine_teleop_chassis_open_config_v3_size() ==
-                sizeof(MineTeleopChassisOpenConfigV3) &&
             mine_teleop_chassis_open_config_v4_size() ==
                 sizeof(MineTeleopChassisOpenConfigV4) &&
-            mine_teleop_chassis_runtime_control_config_v1_size() ==
-                sizeof(MineTeleopChassisRuntimeControlConfigV1) &&
-            mine_teleop_chassis_runtime_control_config_v2_size() ==
-                sizeof(MineTeleopChassisRuntimeControlConfigV2) &&
+            mine_teleop_chassis_runtime_control_config_v3_size() ==
+                sizeof(MineTeleopChassisRuntimeControlConfigV3) &&
             mine_teleop_chassis_stop_context_v1_size() ==
                 sizeof(MineTeleopChassisStopContextV1) &&
-            sizeof(MineTeleopChassisRuntimeControlConfigV1) == 88U &&
-            sizeof(MineTeleopChassisRuntimeControlConfigV2) == 96U &&
+            sizeof(MineTeleopChassisRuntimeControlConfigV3) == 104U &&
             sizeof(MineTeleopChassisStopContextV1) == 16U &&
             sizeof(MineTeleopChassisTelemetry) == 64U &&
             sizeof(MineTeleopChassisApplyResultV1) == 16U &&
@@ -916,7 +861,8 @@ int main(int argc, char** argv) {
         "bridge ABI version or versioned open-config size query is inconsistent");
     std::ostringstream diagnostics;
     auto* previous = std::cerr.rdbuf(diagnostics.rdbuf());
-    const int invalid_result = mine_teleop_chassis_open("");
+    auto empty_iface_config = valid_v4_config("");
+    const int invalid_result = mine_teleop_chassis_open_v4(&empty_iface_config);
     std::cerr.rdbuf(previous);
     expect(invalid_result == -1, "empty CAN interface was not rejected");
     const auto invalid_event = Json::parse(diagnostics.str());
@@ -934,97 +880,57 @@ int main(int argc, char** argv) {
         "bootstrap safety action is missing");
     expect(g_initialize_calls == 0, "empty interface reached ChassisControl Initialize");
 
-    MineTeleopChassisOpenConfigV1 invalid_config{};
-    invalid_config.struct_size = sizeof(invalid_config) - 1;
-    invalid_config.can_interface = "mtmissing0";
-    invalid_config.full_scale_motor_torque_nm = 41.25;
-    expect(
-        mine_teleop_chassis_open_v1(&invalid_config) == -1,
-        "incorrect open_v1 struct size was accepted");
-    invalid_config.struct_size = sizeof(invalid_config);
-    invalid_config.full_scale_motor_torque_nm =
-        std::numeric_limits<double>::quiet_NaN();
-    expect(
-        mine_teleop_chassis_open_v1(&invalid_config) == -1,
-        "non-finite full-scale torque was accepted");
-    invalid_config.full_scale_motor_torque_nm = -0.1;
-    expect(
-        mine_teleop_chassis_open_v1(&invalid_config) == -1,
-        "negative full-scale torque was accepted");
-    invalid_config.full_scale_motor_torque_nm = 640.1;
-    expect(
-        mine_teleop_chassis_open_v1(&invalid_config) == -1,
-        "unreachable full-scale torque was accepted");
-    expect(g_initialize_calls == 0, "invalid open_v1 config reached ChassisControl Initialize");
-
-    auto invalid_v2_config = valid_v2_config("mtmissing0");
-    invalid_v2_config.struct_size = sizeof(invalid_v2_config) - 1;
-    expect(
-        mine_teleop_chassis_open_v2(&invalid_v2_config) == -1,
-        "incorrect open_v2 struct size was accepted");
-    invalid_v2_config.struct_size = sizeof(invalid_v2_config);
-    invalid_v2_config.full_scale_motor_torque_nm =
-        std::numeric_limits<double>::quiet_NaN();
-    expect(
-        mine_teleop_chassis_open_v2(&invalid_v2_config) == -1,
-        "open_v2 accepted non-finite full-scale torque");
-    invalid_v2_config.full_scale_motor_torque_nm = 41.25;
-    invalid_v2_config.control_timeout_ms =
-        MINE_TELEOP_CHASSIS_MIN_CONTROL_TIMEOUT_MS - 1;
-    expect(
-        mine_teleop_chassis_open_v2(&invalid_v2_config) == -1,
-        "control timeout below one transmit period was accepted");
-    invalid_v2_config.control_timeout_ms =
-        MINE_TELEOP_CHASSIS_MAX_CONTROL_TIMEOUT_MS + 1;
-    expect(
-        mine_teleop_chassis_open_v2(&invalid_v2_config) == -1,
-        "unbounded control timeout was accepted");
-    invalid_v2_config.control_timeout_ms = 800;
-    invalid_v2_config.speed_feedback_timeout_ms =
-        MINE_TELEOP_CHASSIS_MIN_SPEED_FEEDBACK_TIMEOUT_MS - 1;
-    expect(
-        mine_teleop_chassis_open_v2(&invalid_v2_config) == -1,
-        "sub-period speed feedback timeout was accepted");
-    invalid_v2_config.speed_feedback_timeout_ms = 200;
-    invalid_v2_config.speed_pid_kp =
-        std::numeric_limits<double>::quiet_NaN();
-    expect(
-        mine_teleop_chassis_open_v2(&invalid_v2_config) == -1,
-        "non-finite speed PID gain was accepted");
-    invalid_v2_config.speed_pid_kp = 1.0;
-    invalid_v2_config.speed_pid_max_dt_ms =
-        MINE_TELEOP_CHASSIS_MAX_SPEED_PID_MAX_DT_MS + 1;
-    expect(
-        mine_teleop_chassis_open_v2(&invalid_v2_config) == -1,
-        "unbounded speed PID dt was accepted");
-    invalid_v2_config.speed_pid_max_dt_ms = 100;
-    invalid_v2_config.hard_overspeed_margin_mps = 0.0;
-    expect(
-        mine_teleop_chassis_open_v2(&invalid_v2_config) == -1,
-        "zero hard overspeed margin was accepted");
-    expect(g_initialize_calls == 0, "invalid open_v2 config reached ChassisControl Initialize");
-
-    auto invalid_v3_config = valid_v3_config("mtmissing0");
-    invalid_v3_config.struct_size = sizeof(MineTeleopChassisOpenConfigV2);
-    expect(
-        mine_teleop_chassis_open_v3(&invalid_v3_config) == -1,
-        "V2-sized struct was accepted by open_v3");
-    invalid_v3_config.struct_size = sizeof(invalid_v3_config);
-    invalid_v3_config.max_ordinary_brake_pressure_bar = 327.7;
-    expect(
-        mine_teleop_chassis_open_v3(&invalid_v3_config) == -1,
-        "open_v3 accepted ordinary brake pressure above the code cap");
-    invalid_v3_config.max_ordinary_brake_pressure_bar =
-        std::numeric_limits<double>::quiet_NaN();
-    expect(
-        mine_teleop_chassis_open_v3(&invalid_v3_config) == -1,
-        "open_v3 accepted non-finite ordinary brake pressure");
     auto invalid_v4_config = valid_v4_config("mtmissing0");
-    invalid_v4_config.struct_size = sizeof(MineTeleopChassisOpenConfigV3);
+    invalid_v4_config.struct_size = sizeof(MineTeleopChassisOpenConfigV4) - 1;
     expect(
         mine_teleop_chassis_open_v4(&invalid_v4_config) == -1,
-        "V3-sized struct was accepted by open_v4");
+        "incorrect open_v4 struct size was accepted");
     invalid_v4_config.struct_size = sizeof(invalid_v4_config);
+    for (const double invalid_torque : {-0.1, 640.1, std::numeric_limits<double>::quiet_NaN()}) {
+      invalid_v4_config.full_scale_motor_torque_nm = invalid_torque;
+      expect(
+          mine_teleop_chassis_open_v4(&invalid_v4_config) == -1,
+          "open_v4 accepted invalid full-scale torque");
+    }
+    invalid_v4_config.full_scale_motor_torque_nm = 300.0;
+    for (const int invalid_timeout : {
+             MINE_TELEOP_CHASSIS_MIN_CONTROL_TIMEOUT_MS - 1,
+             MINE_TELEOP_CHASSIS_MAX_CONTROL_TIMEOUT_MS + 1}) {
+      invalid_v4_config.control_timeout_ms = invalid_timeout;
+      expect(
+          mine_teleop_chassis_open_v4(&invalid_v4_config) == -1,
+          "open_v4 accepted invalid control timeout");
+    }
+    invalid_v4_config.control_timeout_ms = 800;
+    invalid_v4_config.speed_feedback_timeout_ms =
+        MINE_TELEOP_CHASSIS_MIN_SPEED_FEEDBACK_TIMEOUT_MS - 1;
+    expect(
+        mine_teleop_chassis_open_v4(&invalid_v4_config) == -1,
+        "sub-period speed feedback timeout was accepted");
+    invalid_v4_config.speed_feedback_timeout_ms = 200;
+    invalid_v4_config.speed_pid_kp = std::numeric_limits<double>::quiet_NaN();
+    expect(
+        mine_teleop_chassis_open_v4(&invalid_v4_config) == -1,
+        "non-finite speed PID gain was accepted");
+    invalid_v4_config.speed_pid_kp = 1.0;
+    invalid_v4_config.speed_pid_max_dt_ms =
+        MINE_TELEOP_CHASSIS_MAX_SPEED_PID_MAX_DT_MS + 1;
+    expect(
+        mine_teleop_chassis_open_v4(&invalid_v4_config) == -1,
+        "unbounded speed PID dt was accepted");
+    invalid_v4_config.speed_pid_max_dt_ms = 100;
+    invalid_v4_config.hard_overspeed_margin_mps = 0.0;
+    expect(
+        mine_teleop_chassis_open_v4(&invalid_v4_config) == -1,
+        "zero hard overspeed margin was accepted");
+    invalid_v4_config.hard_overspeed_margin_mps = 1.0;
+    for (const double invalid_pressure : {327.7, std::numeric_limits<double>::quiet_NaN()}) {
+      invalid_v4_config.max_ordinary_brake_pressure_bar = invalid_pressure;
+      expect(
+          mine_teleop_chassis_open_v4(&invalid_v4_config) == -1,
+          "open_v4 accepted invalid ordinary brake pressure");
+    }
+    invalid_v4_config.max_ordinary_brake_pressure_bar = 100.0;
     for (const double invalid_rate : {
              -0.1,
              MINE_TELEOP_CHASSIS_MAX_MOTOR_TORQUE_RISE_RATE_NM_PER_SECOND + 0.1,
@@ -1034,14 +940,9 @@ int main(int argc, char** argv) {
           mine_teleop_chassis_open_v4(&invalid_v4_config) == -1,
           "open_v4 accepted an invalid motor torque rise rate");
     }
-    invalid_v2_config = valid_v2_config("mtmissing0");
-    invalid_v2_config.struct_size = sizeof(MineTeleopChassisOpenConfigV3);
-    expect(
-        mine_teleop_chassis_open_v2(&invalid_v2_config) == -1,
-        "V3-sized struct was accepted by legacy open_v2");
     expect(
         g_initialize_calls == 0,
-        "invalid open_v3/open_v4 config reached ChassisControl Initialize");
+        "invalid open_v4 config reached ChassisControl Initialize");
     g_update_vehicle_state_result = false;
     std::ostringstream rejected_seed_diagnostics;
     previous = std::cerr.rdbuf(rejected_seed_diagnostics.rdbuf());
@@ -1293,34 +1194,20 @@ int main(int argc, char** argv) {
     std::error_code error;
     std::filesystem::remove(log_path, error);
     ::setenv("MINE_TELEOP_VCU_LOG_PATH", log_path.c_str(), 1);
-    const MineTeleopChassisOpenConfigV1 valid_v1_config{
-        sizeof(MineTeleopChassisOpenConfigV1), "mtmissing0", 82.5};
-    const int v1_socket_result = mine_teleop_chassis_open_v1(&valid_v1_config);
-    auto configured_v2 = valid_v2_config("mtmissing0", 900);
-    configured_v2.full_scale_motor_torque_nm = 82.5;
-    const int v2_socket_result = mine_teleop_chassis_open_v2(&configured_v2);
-    auto configured_v3 = valid_v3_config("mtmissing0", 950);
-    configured_v3.full_scale_motor_torque_nm = 82.5;
-    configured_v3.max_ordinary_brake_pressure_bar = 100.0;
-    const int v3_socket_result = mine_teleop_chassis_open_v3(&configured_v3);
     auto configured_v4 = valid_v4_config("mtmissing0", 975, 1234.0);
     configured_v4.full_scale_motor_torque_nm = 82.5;
     configured_v4.max_ordinary_brake_pressure_bar = 100.0;
     const int v4_socket_result = mine_teleop_chassis_open_v4(&configured_v4);
     ::unsetenv("MINE_TELEOP_VCU_LOG_PATH");
     expect(
-        v1_socket_result == -3 && v2_socket_result == -3 &&
-            v3_socket_result == -3 && v4_socket_result == -3,
-        "missing SocketCAN interface was not rejected by every versioned open path");
+        v4_socket_result == -3,
+        "missing SocketCAN interface was not rejected by open_v4");
     expect(
-        g_initialize_calls == 4,
-        "valid open_v1/open_v2/open_v3/open_v4 did not each reach ChassisControl Initialize");
+        g_initialize_calls == 1,
+        "valid open_v4 did not reach ChassisControl Initialize");
 
     const auto events = read_json_lines(log_path);
     int socket_failure_count = 0;
-    bool v1_default_parameters_found = false;
-    bool v2_configured_parameters_found = false;
-    bool v3_physical_pressure_parameters_found = false;
     bool v4_torque_rise_rate_parameters_found = false;
     for (const auto& event : events) {
       if (event.value("name", "") == "vehicle_parameters") {
@@ -1328,16 +1215,11 @@ int main(int argc, char** argv) {
             std::abs(event.value("full_scale_motor_torque_nm", -1.0) - 82.5) < 1e-9,
             "configured full-scale torque is missing from bridge log");
         const int timeout_ms = event.value("control_timeout_ms", -1);
-        v1_default_parameters_found |=
-            timeout_ms == MINE_TELEOP_CHASSIS_DEFAULT_CONTROL_TIMEOUT_MS;
-        v2_configured_parameters_found |= timeout_ms == 900;
-        v3_physical_pressure_parameters_found |=
-            timeout_ms == 950 &&
-            event.value("physical_brake_input", false) &&
-            std::abs(event.value("max_ordinary_brake_pressure_bar", -1.0) -
-                     100.0) < 1e-9;
         v4_torque_rise_rate_parameters_found |=
             timeout_ms == 975 &&
+            event.value("physical_brake_input", false) &&
+            std::abs(event.value("max_ordinary_brake_pressure_bar", -1.0) -
+                     100.0) < 1e-9 &&
             std::abs(
                 event.value("motor_torque_rise_rate_nm_per_s", -1.0) -
                 1234.0) < 1e-9;
@@ -1363,18 +1245,9 @@ int main(int argc, char** argv) {
           "SocketCAN operator action is missing");
     }
     expect(
-        v1_default_parameters_found,
-        "open_v1 did not use the compatible default control timeout");
-    expect(
-        v2_configured_parameters_found,
-        "open_v2 configured control timeout is missing from bridge log");
-    expect(
-        v3_physical_pressure_parameters_found,
-        "open_v3 physical pressure contract is missing from bridge log");
-    expect(
         v4_torque_rise_rate_parameters_found,
-        "open_v4 torque rise-rate contract is missing from bridge log");
-    expect(socket_failure_count == 4, "versioned SocketCAN failure events are missing");
+        "open_v4 physical pressure and torque rise-rate contract is missing from bridge log");
+    expect(socket_failure_count == 1, "open_v4 SocketCAN failure event is missing");
     std::filesystem::remove(log_path, error);
 
     int transport[2]{-1, -1};
@@ -1387,11 +1260,13 @@ int main(int argc, char** argv) {
     ::setenv("MINE_TELEOP_VCU_LOG_PATH", runtime_log_path.c_str(), 1);
     const auto adopted_fd = std::to_string(transport[0]);
     ::setenv("MINE_TELEOP_CHASSIS_TEST_FD", adopted_fd.c_str(), 1);
-    auto runtime_config = valid_v2_config("mt-test", 180);
+    auto runtime_config = valid_v4_config("mt-test", 180);
+    runtime_config.full_scale_motor_torque_nm = 41.25;
+    runtime_config.max_ordinary_brake_pressure_bar = 10.0;
     runtime_config.speed_feedback_timeout_ms = 100;
     expect(
-        mine_teleop_chassis_open_v2(&runtime_config) == 0,
-        "V2 bridge did not adopt the unprivileged smoke transport");
+        mine_teleop_chassis_open_v4(&runtime_config) == 0,
+        "V4 bridge did not adopt the unprivileged smoke transport");
     ::unsetenv("MINE_TELEOP_CHASSIS_TEST_FD");
     ::unsetenv("MINE_TELEOP_VCU_LOG_PATH");
     {
@@ -1415,20 +1290,20 @@ int main(int argc, char** argv) {
             1, 1.0, 0.01, steering.data(), steering.size()) == -3,
         "traction without an active runtime profile was not rejected");
     auto runtime_profile =
-        valid_runtime_control_config(1, 5.0, 41.25, 0.0);
+        valid_runtime_control_config(1, 5.0, 41.25, 10.0);
     MineTeleopChassisRuntimeControlResultV1 runtime_profile_result{};
     auto wrong_size_runtime_profile = runtime_profile;
     wrong_size_runtime_profile.struct_size =
-        sizeof(MineTeleopChassisRuntimeControlConfigV1);
+        sizeof(MineTeleopChassisRuntimeControlConfigV3) - 8U;
     expect(
-        mine_teleop_chassis_configure_runtime_control_v2(
+        mine_teleop_chassis_configure_runtime_control_v3(
             &wrong_size_runtime_profile, &runtime_profile_result) == -1 &&
             runtime_profile_result.issue_id ==
                 MINE_TELEOP_CHASSIS_RUNTIME_CONTROL_ISSUE_ARGUMENTS_INVALID &&
             runtime_profile_result.applied_revision == 0,
-        "runtime-control V2 accepted the legacy V1 struct size");
+        "runtime-control V3 accepted a truncated struct size");
     const int initial_profile_result =
-        mine_teleop_chassis_configure_runtime_control_v2(
+        mine_teleop_chassis_configure_runtime_control_v3(
             &runtime_profile, &runtime_profile_result);
     expect(
         initial_profile_result == 0 &&
@@ -1440,7 +1315,7 @@ int main(int argc, char** argv) {
             std::to_string(initial_profile_result) + " issue=" +
             std::to_string(runtime_profile_result.issue_id));
     expect(
-        mine_teleop_chassis_configure_runtime_control_v2(
+        mine_teleop_chassis_configure_runtime_control_v3(
             &runtime_profile, &runtime_profile_result) == -3 &&
             runtime_profile_result.issue_id ==
                 MINE_TELEOP_CHASSIS_RUNTIME_CONTROL_ISSUE_STALE_REVISION &&
@@ -1452,7 +1327,7 @@ int main(int argc, char** argv) {
       auto invalid_rise_profile =
           valid_runtime_control_config(2, 5.0, 41.25, 0.0, invalid_rise_rate);
       expect(
-          mine_teleop_chassis_configure_runtime_control_v2(
+          mine_teleop_chassis_configure_runtime_control_v3(
               &invalid_rise_profile, &runtime_profile_result) == -1 &&
               runtime_profile_result.issue_id ==
                   MINE_TELEOP_CHASSIS_RUNTIME_CONTROL_ISSUE_ARGUMENTS_INVALID &&
@@ -1465,14 +1340,14 @@ int main(int argc, char** argv) {
     auto rise_rate_profile =
         valid_runtime_control_config(2, 5.0, 41.25, 0.0, 50.0);
     expect(
-        mine_teleop_chassis_configure_runtime_control_v2(
+        mine_teleop_chassis_configure_runtime_control_v3(
             &rise_rate_profile, &runtime_profile_result) == 0 &&
             runtime_profile_result.applied_revision == 2,
         "parked Standby rise-rate-only profile change was rejected");
     auto restore_rise_rate_profile =
         valid_runtime_control_config(3, 5.0, 41.25, 0.0, 0.0);
     expect(
-        mine_teleop_chassis_configure_runtime_control_v2(
+        mine_teleop_chassis_configure_runtime_control_v3(
             &restore_rise_rate_profile, &runtime_profile_result) == 0 &&
             runtime_profile_result.applied_revision == 3,
         "parked Standby rise-rate restore was rejected");
@@ -1501,7 +1376,7 @@ int main(int argc, char** argv) {
     ready_pid_update.profile_revision = 4;
     ready_pid_update.speed_pid_kp = 2.0;
     expect(
-        mine_teleop_chassis_configure_runtime_control_v2(
+        mine_teleop_chassis_configure_runtime_control_v3(
             &ready_pid_update, &runtime_profile_result) == -3 &&
             runtime_profile_result.issue_id ==
                 MINE_TELEOP_CHASSIS_RUNTIME_CONTROL_ISSUE_PARKING_REQUIRED &&
@@ -1511,7 +1386,7 @@ int main(int argc, char** argv) {
     ready_rise_rate_update.profile_revision = 4;
     ready_rise_rate_update.motor_torque_rise_rate_nm_per_s = 50.0;
     expect(
-        mine_teleop_chassis_configure_runtime_control_v2(
+        mine_teleop_chassis_configure_runtime_control_v3(
             &ready_rise_rate_update, &runtime_profile_result) == -3 &&
             runtime_profile_result.issue_id ==
                 MINE_TELEOP_CHASSIS_RUNTIME_CONTROL_ISSUE_PARKING_REQUIRED &&
@@ -1673,27 +1548,7 @@ int main(int argc, char** argv) {
             can_signal(brake_speed, 8, 8) == 0,
         "brake intent emitted a VCU vehicle-speed request");
 
-    {
-      std::lock_guard<std::mutex> lock(g_vendor_mutex);
-      g_forced_vendor_brake_pressure_bar = 400.0;
-    }
-    expect(
-        mine_teleop_chassis_apply_state(
-            3, 0.0, -0.3, steering.data(), steering.size()) == 0,
-        "legacy vendor-pressure cap test intent was rejected");
-    const auto vendor_pressure_cap_frames = drain_can_frames(transport[1], 45);
-    expect_all_motor_torque_raw(
-        vendor_pressure_cap_frames,
-        32000,
-        "legacy vendor pressure cap");
-    expect_all_brake_pressure_raw(
-        vendor_pressure_cap_frames,
-        3276,
-        "legacy vendor pressure cap");
-    {
-      std::lock_guard<std::mutex> lock(g_vendor_mutex);
-      g_forced_vendor_brake_pressure_bar = -1.0;
-    }
+
 
     const auto preexisting_control_apply_timeouts =
         count_logged_events(runtime_log_path, "control_apply_timeout");
@@ -1750,12 +1605,13 @@ int main(int argc, char** argv) {
         "pre-shift moving feedback refresh failed");
     MineTeleopChassisApplyResultV1 initial_moving_neutral_result{};
     expect(
-        mine_teleop_chassis_apply_state_v2(
+        mine_teleop_chassis_apply_state_v3(
             1,
             0.0,
             0.0,
             steering.data(),
             steering.size(),
+            1,
             &initial_moving_neutral_result) == -3 &&
             initial_moving_neutral_result.issue_id ==
                 MINE_TELEOP_CHASSIS_APPLY_ISSUE_DRIVE_GEAR_CHANGE_MOVING_OR_STALE,
@@ -1778,12 +1634,13 @@ int main(int argc, char** argv) {
 
     MineTeleopChassisApplyResultV1 moving_shift_result{};
     expect(
-        mine_teleop_chassis_apply_state_v2(
+        mine_teleop_chassis_apply_state_v3(
             2,
             0.0,
             0.0,
             steering.data(),
             steering.size(),
+            1,
             &moving_shift_result) == -3 &&
             moving_shift_result.struct_size ==
                 sizeof(MineTeleopChassisApplyResultV1) &&
@@ -1798,12 +1655,13 @@ int main(int argc, char** argv) {
 
     MineTeleopChassisApplyResultV1 moving_neutral_result{};
     expect(
-        mine_teleop_chassis_apply_state_v2(
+        mine_teleop_chassis_apply_state_v3(
             1,
             0.0,
             0.0,
             steering.data(),
             steering.size(),
+            1,
             &moving_neutral_result) == -3 &&
             moving_neutral_result.result_code == -3 &&
             moving_neutral_result.issue_id ==
@@ -1837,36 +1695,39 @@ int main(int argc, char** argv) {
         "stopped feedback refresh after moving shift rejection failed");
     MineTeleopChassisApplyResultV1 stopped_repeated_shift_result{};
     expect(
-        mine_teleop_chassis_apply_state_v2(
+        mine_teleop_chassis_apply_state_v3(
             2,
             0.0,
             0.0,
             steering.data(),
             steering.size(),
+            1,
             &stopped_repeated_shift_result) == -3 &&
             stopped_repeated_shift_result.issue_id ==
                 MINE_TELEOP_CHASSIS_APPLY_ISSUE_DRIVE_GEAR_CHANGE_MOVING_OR_STALE,
         "rejected R heartbeat became accepted automatically after speed reached zero");
     MineTeleopChassisApplyResultV1 retained_drive_traction_result{};
     expect(
-        mine_teleop_chassis_apply_state_v2(
+        mine_teleop_chassis_apply_state_v3(
             3,
             5.0,
             0.01,
             steering.data(),
             steering.size(),
+            1,
             &retained_drive_traction_result) == -3 &&
             retained_drive_traction_result.issue_id ==
                 MINE_TELEOP_CHASSIS_APPLY_ISSUE_DRIVE_GEAR_CHANGE_MOVING_OR_STALE,
         "positive traction in retained D cleared the rejected-gear interlock");
     MineTeleopChassisApplyResultV1 rejected_shift_brake_result{};
     expect(
-        mine_teleop_chassis_apply_state_v2(
+        mine_teleop_chassis_apply_state_v3(
             2,
             0.0,
             -0.3,
             steering.data(),
             steering.size(),
+            1,
             &rejected_shift_brake_result) == -3 &&
             rejected_shift_brake_result.issue_id ==
                 MINE_TELEOP_CHASSIS_APPLY_ISSUE_DRIVE_GEAR_CHANGE_MOVING_OR_STALE,
@@ -1889,12 +1750,13 @@ int main(int argc, char** argv) {
 
     MineTeleopChassisApplyResultV1 retained_drive_result{};
     expect(
-        mine_teleop_chassis_apply_state_v2(
+        mine_teleop_chassis_apply_state_v3(
             3,
             0.0,
             0.0,
             steering.data(),
             steering.size(),
+            1,
             &retained_drive_result) == 0 &&
             retained_drive_result.result_code == 0 &&
             retained_drive_result.issue_id == MINE_TELEOP_CHASSIS_APPLY_ISSUE_NONE,
@@ -1909,12 +1771,13 @@ int main(int argc, char** argv) {
         MINE_TELEOP_CHASSIS_APPLY_ISSUE_DRIVE_GEAR_CHANGE_MOVING_OR_STALE,
         99U};
     expect(
-        mine_teleop_chassis_apply_state_v2(
+        mine_teleop_chassis_apply_state_v3(
             2,
             0.0,
             0.0,
             steering.data(),
             steering.size(),
+            1,
             &recovered_shift_result) == 0 &&
             recovered_shift_result.struct_size ==
                 sizeof(MineTeleopChassisApplyResultV1) &&
@@ -1986,12 +1849,13 @@ int main(int argc, char** argv) {
         "Ready hard-speed fuse did not produce zero torque and EHB safety braking");
     MineTeleopChassisApplyResultV1 hard_speed_apply_result{};
     expect(
-        mine_teleop_chassis_apply_state_v2(
+        mine_teleop_chassis_apply_state_v3(
             3,
             5.0,
             0.01,
             steering.data(),
             steering.size(),
+            1,
             &hard_speed_apply_result) == -3 &&
             hard_speed_apply_result.result_code == -3 &&
             hard_speed_apply_result.issue_id ==
@@ -2249,26 +2113,23 @@ int main(int argc, char** argv) {
     expect(
         mine_teleop_chassis_update_feedback(&feedback) == 0,
         "V4 pressure/rise-rate runtime initial feedback failed");
-    // The legacy 88-byte V1 profile cannot override rise-rate shaping; the
-    // following ramp therefore proves that the V4 open-time 300 Nm/s value is
-    // retained while the old symbol remains usable.
     auto pressure_profile =
-        valid_legacy_runtime_control_config(1, 10.0, 100.0, 327.6);
+        valid_runtime_control_config(1, 10.0, 100.0, 327.6, 300.0);
     pressure_profile.speed_pid_kp = 0.19;
     pressure_profile.speed_pid_ki = 1.0;
     pressure_profile.speed_pid_kd = 0.0;
     auto wrong_size_legacy_profile = pressure_profile;
     wrong_size_legacy_profile.struct_size =
-        sizeof(MineTeleopChassisRuntimeControlConfigV2);
+        sizeof(MineTeleopChassisRuntimeControlConfigV3) - 8U;
     expect(
-        mine_teleop_chassis_configure_runtime_control_v1(
+        mine_teleop_chassis_configure_runtime_control_v3(
             &wrong_size_legacy_profile, &runtime_profile_result) == -1 &&
             runtime_profile_result.issue_id ==
                 MINE_TELEOP_CHASSIS_RUNTIME_CONTROL_ISSUE_ARGUMENTS_INVALID &&
             runtime_profile_result.applied_revision == 0,
-        "runtime-control V1 accepted the V2 struct size");
+        "runtime-control V3 accepted a non-V3 struct size");
     expect(
-        mine_teleop_chassis_configure_runtime_control_v1(
+        mine_teleop_chassis_configure_runtime_control_v3(
             &pressure_profile, &runtime_profile_result) == 0 &&
             runtime_profile_result.applied_revision == 1 &&
             mine_teleop_chassis_request_parallel_handshake() == 0 &&
@@ -2608,7 +2469,7 @@ int main(int argc, char** argv) {
     const auto arming_adopted_fd = std::to_string(arming_transport[0]);
     ::setenv("MINE_TELEOP_CHASSIS_TEST_FD", arming_adopted_fd.c_str(), 1);
     expect(
-        mine_teleop_chassis_open_v2(&runtime_config) == 0,
+        mine_teleop_chassis_open_v4(&runtime_config) == 0,
         "arming-watchdog bridge did not adopt the unprivileged transport");
     ::unsetenv("MINE_TELEOP_CHASSIS_TEST_FD");
     ::unsetenv("MINE_TELEOP_VCU_LOG_PATH");
@@ -2617,7 +2478,7 @@ int main(int argc, char** argv) {
         valid_runtime_control_config(1, 5.0, 41.25, 0.0);
     expect(
         mine_teleop_chassis_update_feedback(&feedback) == 0 &&
-            mine_teleop_chassis_configure_runtime_control_v2(
+            mine_teleop_chassis_configure_runtime_control_v3(
                 &arming_profile, &runtime_profile_result) == 0 &&
             mine_teleop_chassis_request_parallel_handshake() == 0,
         "arming-watchdog initial gate or handshake failed");
@@ -2662,7 +2523,7 @@ int main(int argc, char** argv) {
     complete_runtime_disarm(1, "initial-arming feedback-fault recovery");
     arming_profile.profile_revision = 2;
     expect(
-        mine_teleop_chassis_configure_runtime_control_v2(
+        mine_teleop_chassis_configure_runtime_control_v3(
             &arming_profile, &runtime_profile_result) == 0 &&
             runtime_profile_result.applied_revision == 2 &&
             mine_teleop_chassis_request_parallel_handshake() == 0 &&
@@ -2790,9 +2651,9 @@ int main(int argc, char** argv) {
     ::setenv("MINE_TELEOP_VCU_LOG_PATH", physical_log_path.c_str(), 1);
     const auto physical_adopted_fd = std::to_string(physical_transport[0]);
     ::setenv("MINE_TELEOP_CHASSIS_TEST_FD", physical_adopted_fd.c_str(), 1);
-    auto physical_config = valid_v2_config("mt-test", 800);
+    auto physical_config = valid_v4_config("mt-test", 800);
     expect(
-        mine_teleop_chassis_open_v2(&physical_config) == 0,
+        mine_teleop_chassis_open_v4(&physical_config) == 0,
         "physical-ESTOP bridge did not adopt the unprivileged transport");
     ::unsetenv("MINE_TELEOP_CHASSIS_TEST_FD");
     ::unsetenv("MINE_TELEOP_VCU_LOG_PATH");
@@ -2804,7 +2665,7 @@ int main(int argc, char** argv) {
     auto physical_profile =
         valid_runtime_control_config(1, 5.0, 41.25, 0.0);
     expect(
-        mine_teleop_chassis_configure_runtime_control_v2(
+        mine_teleop_chassis_configure_runtime_control_v3(
             &physical_profile, &runtime_profile_result) == 0 &&
             runtime_profile_result.applied_revision == 1 &&
             mine_teleop_chassis_request_parallel_handshake() == 0,
@@ -2855,12 +2716,13 @@ int main(int argc, char** argv) {
         "runtime profile clear was rejected while a physical stop was latched");
     MineTeleopChassisApplyResultV1 physical_apply_result{};
     expect(
-        mine_teleop_chassis_apply_state_v2(
+        mine_teleop_chassis_apply_state_v3(
             3,
             5.0,
             0.01,
             steering.data(),
             steering.size(),
+            1,
             &physical_apply_result) == -3 &&
             physical_apply_result.result_code == -3 &&
             physical_apply_result.issue_id ==
@@ -2879,7 +2741,7 @@ int main(int argc, char** argv) {
         "completed disarm implicitly cleared physical emergency telemetry");
     physical_profile.profile_revision = 2;
     expect(
-        mine_teleop_chassis_configure_runtime_control_v2(
+        mine_teleop_chassis_configure_runtime_control_v3(
             &physical_profile, &runtime_profile_result) == 0 &&
             runtime_profile_result.applied_revision == 2,
         "parked Disarmed runtime profile reconfiguration was rejected");

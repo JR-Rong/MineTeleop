@@ -953,8 +953,7 @@ class VehicleControlService {
   int default_speed_pid_max_dt_ms_{100};
   double default_motor_torque_rise_rate_nm_per_s_{
       kDefaultMotorTorqueRiseRateNmPerSecond};
-  int speed_feedback_timeout_ms_{200};
-  double hard_overspeed_margin_kph_{3.6};
+
   Json control_limits_;
   int telemetry_interval_ms_;
   int degraded_timeout_ms_;

@@ -1,6 +1,6 @@
 // Compile the owning implementation, not an extracted/reimplemented run loop.
 // Private inspection is confined to the friend below; no shipping test hooks.
-#include "../src/webrtc_media.cpp"
+#include "../src/vehicle_media_internal.hpp"
 
 namespace mine_teleop {
 struct VehicleMediaRuntimeTestAccess {

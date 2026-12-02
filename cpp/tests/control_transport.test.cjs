@@ -209,7 +209,7 @@ test('emergency result mailbox keeps advancing current-session results during HT
 // Extract the actual shipped callback and threshold, so a fixture cannot silently
 // replace the production 1024-byte low watermark with the old review's zero.
 function emergencyBufferFixture(overrideSend) {
-  const source=fs.readFileSync(path.join(__dirname,'../src/server.cpp'),'utf8');
+  const source=fs.readFileSync(path.join(__dirname,'../web/console_page.html'),'utf8');
   const section=source.slice(source.indexOf('const emergencyStopCourier='),source.indexOf('const emergencyStopScheduler='));
   const prefix='post,now:()=>performance.now(),send:bytes=>';
   const start=section.indexOf(prefix);assert.ok(start>=0,'shipped emergency callback missing');
@@ -412,7 +412,7 @@ test('notification and periodic tick racing use one owner and ignore invalid pro
   assert.equal(f.requests.at(-1).body.vehicle_result.command_seq,2);
 });
 test('shipped page wires both result notifications to the scheduler and retains periodic fetches',async()=>{
-  const source=fs.readFileSync(path.join(__dirname,'../src/server.cpp'),'utf8');
+  const source=fs.readFileSync(path.join(__dirname,'../web/console_page.html'),'utf8');
   const first=source.indexOf('const controlTransportActor='),last=source.indexOf('setInterval(()=>cameraView.refresh(),500);',first);
   assert.ok(first>=0&&last>first);
   const requests=[],timers=[];

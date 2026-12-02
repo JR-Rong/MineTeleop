@@ -6,18 +6,19 @@ import argparse
 from pathlib import Path
 
 p = argparse.ArgumentParser()
-p.add_argument('--source', required=True)
+p.add_argument('--source', nargs='+', required=True)
 p.add_argument('--output', required=True)
 a = p.parse_args()
-source = Path(a.source).read_text()
-start = source.index('  void handle_native_control_websocket_envelope(')
+source = '\n'.join(Path(src).read_text() for src in a.source).replace('VehicleMediaRuntime::Impl::', '')
+start = source.index('void handle_native_control_websocket_envelope(')
 end = source.index('    if (event == "control_authority_lease") {', start)
 helper = ''
-helper_start = source.find('  void brake_direct_authority_locked(')
+helper_start = source.find('void brake_direct_authority_locked(')
 if helper_start >= 0:
     depth = 0
     for index in range(source.index('{', helper_start), len(source)):
-        if source[index] == '{': depth += 1
+        if source[index] == '{':
+            depth += 1
         elif source[index] == '}':
             depth -= 1
             if depth == 0:

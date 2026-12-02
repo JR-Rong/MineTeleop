@@ -12,7 +12,34 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / "src/webrtc_media.cpp"
+SOURCES = [
+    ROOT / "src/vehicle_media_internal.hpp",
+    ROOT / "src/vehicle_gst_pipeline.cpp",
+    ROOT / "src/vehicle_control_link.cpp",
+]
+
+
+def load_sources(paths):
+    parts = []
+    for path in paths:
+        text = path.read_text()
+        if path.suffix == ".hpp":
+            # Keep only up to kControlTrace constants so member declarations do not shadow definitions.
+            cutoff = text.find("  static constexpr std::size_t kControlTrace")
+            if cutoff >= 0:
+                end_line = text.find("\n", cutoff)
+                text = text[: end_line + 1 if end_line >= 0 else len(text)]
+        elif path.suffix == ".cpp":
+            for cb in ("on_ice_candidate", "on_offer_created", "on_answer_applied", "on_negotiation_needed"):
+                text = text.replace(f"void VehicleMediaRuntime::Impl::{cb}(", f"  static void {cb}(")
+            lines = []
+            for line in text.splitlines():
+                if "VehicleMediaRuntime::Impl::" in line and not line.startswith(" "):
+                    line = "  " + line.replace("VehicleMediaRuntime::Impl::", "", 1)
+                lines.append(line)
+            text = "\n".join(lines) + "\n"
+        parts.append(text)
+    return "\n".join(parts)
 
 
 def section(source, begin, end):
@@ -302,15 +329,16 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--sanitize", action="store_true")
-    parser.add_argument("--source", type=Path, default=SOURCE)
+    parser.add_argument("--source", type=Path, nargs="*", default=SOURCES)
     parser.add_argument("--race-only", action="store_true")
     parser.add_argument("--compiler", default="/usr/bin/c++")
     parser.add_argument("--json-include")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
-    source = args.source.read_text()
+    source_paths = args.source if isinstance(args.source, list) else [args.source]
+    source = load_sources(source_paths)
     methods = section(source, "  struct MediaSignalState {", "  static constexpr std::size_t kControlTrace")
-    methods += section(source, "  static void on_ice_candidate(", "  static void on_control_channel_open(")
+    methods += section(source, "  static void on_ice_candidate(", "// The single definition")
     methods += section(source, "  static void on_offer_created(", "  void emit_diagnostic(")
     methods += section(source, "  void flush_outgoing_signals()", "  void poll_bus()")
     # Selected-pair observation is diagnostic only. Upstream documents the libnice
@@ -379,7 +407,7 @@ def main():
             print(result.stdout, end="", file=sys.stdout)
         if result.stderr:
             print(result.stderr, end="", file=sys.stderr)
-    manifest = {"scope":__doc__, "source_sha256":hashlib.sha256(source.encode()).hexdigest(), "source_path":str(args.source),
+    manifest = {"scope":__doc__, "source_sha256":hashlib.sha256(source.encode()).hexdigest(), "source_path":[str(p) for p in source_paths],
         "script_sha256":hashlib.sha256(Path(__file__).read_bytes()).hexdigest(), "command":command,
         "generated_unit_sha256":hashlib.sha256(unit.read_bytes()).hexdigest(),"compile_exit":built.returncode,
         "run_exit":result.returncode if result else None,

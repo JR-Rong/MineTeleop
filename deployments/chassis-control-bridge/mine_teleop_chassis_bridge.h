@@ -28,8 +28,7 @@
 #define MINE_TELEOP_CHASSIS_MAX_DERIVATIVE_FILTER_TAU_MS 2000.0
 #define MINE_TELEOP_CHASSIS_SPEED_PID_SETPOINT_RESET_DEADBAND_MPS 0.05
 #define MINE_TELEOP_CHASSIS_MAX_HARD_OVERSPEED_MARGIN_MPS 10.0
-#define MINE_TELEOP_CHASSIS_LEGACY_SESSION_CONTROL_PROFILE_VERSION 2U
-#define MINE_TELEOP_CHASSIS_SESSION_CONTROL_PROFILE_VERSION 3U
+#define MINE_TELEOP_CHASSIS_SESSION_CONTROL_PROFILE_VERSION 4U
 #define MINE_TELEOP_CHASSIS_MAX_STEERING_REQUEST 1.0
 
 static inline int mine_teleop_chassis_finite(double value) {
@@ -485,52 +484,9 @@ struct MineTeleopChassisCanFeedbackV1 {
     int brake_pedal_switch_valid;
 };
 
-struct MineTeleopChassisOpenConfigV1 {
-    uint32_t struct_size;
-    const char* can_interface;
-    /* Legacy torque-scale field; the V1 compatibility path disables traction. */
-    double full_scale_motor_torque_nm;
-};
 
-struct MineTeleopChassisOpenConfigV2 {
-    uint32_t struct_size;
-    const char* can_interface;
-    /* Sole per-channel hard ceiling at normalized local-PID output=1.0. */
-    double full_scale_motor_torque_nm;
-    /* Independent configured vehicle-speed ceiling used only by local safety. */
-    double hard_speed_limit_mps;
-    /* Fresh upstream apply deadline while the VCU controller is Ready. */
-    int32_t control_timeout_ms;
-    int32_t speed_feedback_timeout_ms;
-    double speed_pid_kp;
-    double speed_pid_ki;
-    double speed_pid_kd;
-    double speed_pid_derivative_filter_tau_ms;
-    int32_t speed_pid_max_dt_ms;
-    double hard_overspeed_margin_mps;
-};
-
-/* V3 keeps the V2 prefix intact and adds the immutable physical-pressure
- * ceiling used to decode negative apply-state values. */
-struct MineTeleopChassisOpenConfigV3 {
-    uint32_t struct_size;
-    const char* can_interface;
-    double full_scale_motor_torque_nm;
-    double hard_speed_limit_mps;
-    int32_t control_timeout_ms;
-    int32_t speed_feedback_timeout_ms;
-    double speed_pid_kp;
-    double speed_pid_ki;
-    double speed_pid_kd;
-    double speed_pid_derivative_filter_tau_ms;
-    int32_t speed_pid_max_dt_ms;
-    double hard_overspeed_margin_mps;
-    double max_ordinary_brake_pressure_bar;
-};
-
-/* V4 keeps the V3 prefix intact and adds an optional per-motor rising-torque
- * rate. Zero disables additional slew shaping; torque reductions stay
- * immediate for every value. */
+/* Active open configuration. Zero rising-torque rate disables additional slew
+ * shaping; torque reductions stay immediate for every value. */
 struct MineTeleopChassisOpenConfigV4 {
     uint32_t struct_size;
     const char* can_interface;
@@ -548,44 +504,7 @@ struct MineTeleopChassisOpenConfigV4 {
     double motor_torque_rise_rate_nm_per_s;
 };
 
-/* Legacy profile-version-2 runtime snapshot. Its 88-byte ABI is immutable.
- * The bridge retains the motor-torque rise rate supplied at open time. */
-struct MineTeleopChassisRuntimeControlConfigV1 {
-    uint32_t struct_size;
-    uint32_t profile_version;
-    uint64_t profile_revision;
-    double target_speed_limit_mps;
-    double max_motor_torque_nm;
-    double max_brake_pressure_bar;
-    double max_steering_request;
-    double speed_pid_kp;
-    double speed_pid_ki;
-    double speed_pid_kd;
-    double speed_pid_derivative_filter_tau_ms;
-    int32_t speed_pid_max_dt_ms;
-    uint32_t reserved;
-};
-
-/* Profile-version-3 runtime snapshot. V2 keeps the complete V1 prefix and
- * adds the session-scoped rising-torque rate. */
-struct MineTeleopChassisRuntimeControlConfigV2 {
-    uint32_t struct_size;
-    uint32_t profile_version;
-    uint64_t profile_revision;
-    double target_speed_limit_mps;
-    double max_motor_torque_nm;
-    double max_brake_pressure_bar;
-    double max_steering_request;
-    double speed_pid_kp;
-    double speed_pid_ki;
-    double speed_pid_kd;
-    double speed_pid_derivative_filter_tau_ms;
-    int32_t speed_pid_max_dt_ms;
-    uint32_t reserved;
-    double motor_torque_rise_rate_nm_per_s;
-};
-
-/* Profile-version-4 snapshot: immutable V2 prefix plus idle parking delay. */
+/* Session runtime control profile snapshot (profile_version == 4U). */
 struct MineTeleopChassisRuntimeControlConfigV3 {
     uint32_t struct_size;
     uint32_t profile_version;
@@ -636,7 +555,7 @@ enum MineTeleopChassisApplyIssueV1 {
     MINE_TELEOP_CHASSIS_APPLY_ISSUE_INTERNAL_ERROR = 7,
 };
 
-/* Versioned POD result returned atomically with apply_state_v2. The bridge
+/* Versioned POD result returned atomically with apply_state_v3. The bridge
  * overwrites every field on each call, so a successful call cannot retain a
  * stale rejection identifier from an earlier attempt. */
 struct MineTeleopChassisApplyResultV1 {
@@ -653,79 +572,9 @@ static_assert(
 static_assert(
     MINE_TELEOP_CHASSIS_MAX_FULL_SCALE_MOTOR_TORQUE_NM <=
     MINE_TELEOP_CHASSIS_MAX_DBC_MOTOR_TORQUE_NM * 0.8);
-#define MINE_TELEOP_ASSERT_V3_PREFIX_FIELD(field) \
-    static_assert(offsetof(MineTeleopChassisOpenConfigV3, field) == \
-        offsetof(MineTeleopChassisOpenConfigV2, field))
-MINE_TELEOP_ASSERT_V3_PREFIX_FIELD(struct_size);
-MINE_TELEOP_ASSERT_V3_PREFIX_FIELD(can_interface);
-MINE_TELEOP_ASSERT_V3_PREFIX_FIELD(full_scale_motor_torque_nm);
-MINE_TELEOP_ASSERT_V3_PREFIX_FIELD(hard_speed_limit_mps);
-MINE_TELEOP_ASSERT_V3_PREFIX_FIELD(control_timeout_ms);
-MINE_TELEOP_ASSERT_V3_PREFIX_FIELD(speed_feedback_timeout_ms);
-MINE_TELEOP_ASSERT_V3_PREFIX_FIELD(speed_pid_kp);
-MINE_TELEOP_ASSERT_V3_PREFIX_FIELD(speed_pid_ki);
-MINE_TELEOP_ASSERT_V3_PREFIX_FIELD(speed_pid_kd);
-MINE_TELEOP_ASSERT_V3_PREFIX_FIELD(speed_pid_derivative_filter_tau_ms);
-MINE_TELEOP_ASSERT_V3_PREFIX_FIELD(speed_pid_max_dt_ms);
-MINE_TELEOP_ASSERT_V3_PREFIX_FIELD(hard_overspeed_margin_mps);
-#undef MINE_TELEOP_ASSERT_V3_PREFIX_FIELD
-static_assert(
-    offsetof(MineTeleopChassisOpenConfigV3, max_ordinary_brake_pressure_bar) ==
-    sizeof(MineTeleopChassisOpenConfigV2));
-static_assert(
-    sizeof(MineTeleopChassisOpenConfigV3) ==
-    sizeof(MineTeleopChassisOpenConfigV2) + sizeof(double));
-#define MINE_TELEOP_ASSERT_V4_PREFIX_FIELD(field) \
-    static_assert(offsetof(MineTeleopChassisOpenConfigV4, field) == \
-        offsetof(MineTeleopChassisOpenConfigV3, field))
-MINE_TELEOP_ASSERT_V4_PREFIX_FIELD(struct_size);
-MINE_TELEOP_ASSERT_V4_PREFIX_FIELD(can_interface);
-MINE_TELEOP_ASSERT_V4_PREFIX_FIELD(full_scale_motor_torque_nm);
-MINE_TELEOP_ASSERT_V4_PREFIX_FIELD(hard_speed_limit_mps);
-MINE_TELEOP_ASSERT_V4_PREFIX_FIELD(control_timeout_ms);
-MINE_TELEOP_ASSERT_V4_PREFIX_FIELD(speed_feedback_timeout_ms);
-MINE_TELEOP_ASSERT_V4_PREFIX_FIELD(speed_pid_kp);
-MINE_TELEOP_ASSERT_V4_PREFIX_FIELD(speed_pid_ki);
-MINE_TELEOP_ASSERT_V4_PREFIX_FIELD(speed_pid_kd);
-MINE_TELEOP_ASSERT_V4_PREFIX_FIELD(speed_pid_derivative_filter_tau_ms);
-MINE_TELEOP_ASSERT_V4_PREFIX_FIELD(speed_pid_max_dt_ms);
-MINE_TELEOP_ASSERT_V4_PREFIX_FIELD(hard_overspeed_margin_mps);
-MINE_TELEOP_ASSERT_V4_PREFIX_FIELD(max_ordinary_brake_pressure_bar);
-#undef MINE_TELEOP_ASSERT_V4_PREFIX_FIELD
-static_assert(
-    offsetof(MineTeleopChassisOpenConfigV4, motor_torque_rise_rate_nm_per_s) ==
-    sizeof(MineTeleopChassisOpenConfigV3));
-static_assert(
-    sizeof(MineTeleopChassisOpenConfigV4) ==
-    sizeof(MineTeleopChassisOpenConfigV3) + sizeof(double));
 static_assert(sizeof(MineTeleopChassisApplyResultV1) == 16U);
 static_assert(sizeof(MineTeleopChassisStopContextV1) == 16U);
 static_assert(sizeof(MineTeleopChassisTelemetry) == 64U);
-static_assert(sizeof(MineTeleopChassisRuntimeControlConfigV1) == 88U);
-#define MINE_TELEOP_ASSERT_RUNTIME_CONTROL_V2_PREFIX_FIELD(field) \
-    static_assert(offsetof(MineTeleopChassisRuntimeControlConfigV2, field) == \
-        offsetof(MineTeleopChassisRuntimeControlConfigV1, field))
-MINE_TELEOP_ASSERT_RUNTIME_CONTROL_V2_PREFIX_FIELD(struct_size);
-MINE_TELEOP_ASSERT_RUNTIME_CONTROL_V2_PREFIX_FIELD(profile_version);
-MINE_TELEOP_ASSERT_RUNTIME_CONTROL_V2_PREFIX_FIELD(profile_revision);
-MINE_TELEOP_ASSERT_RUNTIME_CONTROL_V2_PREFIX_FIELD(target_speed_limit_mps);
-MINE_TELEOP_ASSERT_RUNTIME_CONTROL_V2_PREFIX_FIELD(max_motor_torque_nm);
-MINE_TELEOP_ASSERT_RUNTIME_CONTROL_V2_PREFIX_FIELD(max_brake_pressure_bar);
-MINE_TELEOP_ASSERT_RUNTIME_CONTROL_V2_PREFIX_FIELD(max_steering_request);
-MINE_TELEOP_ASSERT_RUNTIME_CONTROL_V2_PREFIX_FIELD(speed_pid_kp);
-MINE_TELEOP_ASSERT_RUNTIME_CONTROL_V2_PREFIX_FIELD(speed_pid_ki);
-MINE_TELEOP_ASSERT_RUNTIME_CONTROL_V2_PREFIX_FIELD(speed_pid_kd);
-MINE_TELEOP_ASSERT_RUNTIME_CONTROL_V2_PREFIX_FIELD(
-    speed_pid_derivative_filter_tau_ms);
-MINE_TELEOP_ASSERT_RUNTIME_CONTROL_V2_PREFIX_FIELD(speed_pid_max_dt_ms);
-MINE_TELEOP_ASSERT_RUNTIME_CONTROL_V2_PREFIX_FIELD(reserved);
-#undef MINE_TELEOP_ASSERT_RUNTIME_CONTROL_V2_PREFIX_FIELD
-static_assert(
-    offsetof(
-        MineTeleopChassisRuntimeControlConfigV2,
-        motor_torque_rise_rate_nm_per_s) ==
-    sizeof(MineTeleopChassisRuntimeControlConfigV1));
-static_assert(sizeof(MineTeleopChassisRuntimeControlConfigV2) == 96U);
 static_assert(sizeof(MineTeleopChassisRuntimeControlConfigV3) == 104U);
 static_assert(offsetof(MineTeleopChassisRuntimeControlConfigV3, parking_idle_timeout_ms) == 96U);
 static_assert(sizeof(MineTeleopChassisRuntimeControlResultV1) == 24U);
@@ -735,21 +584,9 @@ static_assert(sizeof(MineTeleopChassisRuntimeControlResultV1) == 24U);
  * -2=ChassisControl/init, -4=protocol log path, -3=SocketCAN;
  * -5=unexpected exception at any stage. */
 uint32_t mine_teleop_chassis_abi_version(void);
-uint32_t mine_teleop_chassis_open_config_v2_size(void);
-uint32_t mine_teleop_chassis_open_config_v3_size(void);
 uint32_t mine_teleop_chassis_open_config_v4_size(void);
-uint32_t mine_teleop_chassis_runtime_control_config_v1_size(void);
-uint32_t mine_teleop_chassis_runtime_control_config_v2_size(void);
+uint32_t mine_teleop_chassis_runtime_control_config_v3_size(void);
 uint32_t mine_teleop_chassis_stop_context_v1_size(void);
-int mine_teleop_chassis_open(const char* can_interface);
-/* Versioned open used by current runtimes. Invalid size/torque is rejected
- * before ChassisControl or SocketCAN is touched. */
-int mine_teleop_chassis_open_v1(
-    const struct MineTeleopChassisOpenConfigV1* config);
-int mine_teleop_chassis_open_v2(
-    const struct MineTeleopChassisOpenConfigV2* config);
-int mine_teleop_chassis_open_v3(
-    const struct MineTeleopChassisOpenConfigV3* config);
 int mine_teleop_chassis_open_v4(
     const struct MineTeleopChassisOpenConfigV4* config);
 int mine_teleop_chassis_apply_state(
@@ -758,10 +595,6 @@ int mine_teleop_chassis_apply_state(
     double target_ax,
     const double* steering_values,
     int steering_count);
-/* Additive structured-result capability. The legacy apply_state entry point remains
- * available and preserves the same integer result codes. A non-null result is
- * required; it is filled in the same call while the bridge API lock is held. */
-uint32_t mine_teleop_chassis_runtime_control_config_v3_size(void);
 int mine_teleop_chassis_apply_state_v3(
     int target_gear, double target_vx, double target_ax,
     const double* steering_values, int steering_count, int operator_active,
@@ -769,27 +602,8 @@ int mine_teleop_chassis_apply_state_v3(
 int mine_teleop_chassis_configure_runtime_control_v3(
     const struct MineTeleopChassisRuntimeControlConfigV3* config,
     struct MineTeleopChassisRuntimeControlResultV1* result);
-int mine_teleop_chassis_apply_state_v2(
-    int target_gear,
-    double target_vx,
-    double target_ax,
-    const double* steering_values,
-    int steering_count,
-    struct MineTeleopChassisApplyResultV1* result);
-/* Atomically withdraws the old traction intent, resets PID state, and installs
- * one complete session snapshot. The revision is the wire profile request seq. */
-int mine_teleop_chassis_configure_runtime_control_v1(
-    const struct MineTeleopChassisRuntimeControlConfigV1* config,
-    struct MineTeleopChassisRuntimeControlResultV1* result);
-int mine_teleop_chassis_configure_runtime_control_v2(
-    const struct MineTeleopChassisRuntimeControlConfigV2* config,
-    struct MineTeleopChassisRuntimeControlResultV1* result);
-/* May be called from any bridge state. It never clears an existing safety
- * latch and restores the PID gains supplied by the current open config. */
 int mine_teleop_chassis_clear_runtime_control_v1(
     struct MineTeleopChassisRuntimeControlResultV1* result);
-/* Sets the trusted origin for the next exported stop/disconnect/close action.
- * The context is consumed once and does not itself actuate the vehicle. */
 int mine_teleop_chassis_set_stop_context_v1(
     const struct MineTeleopChassisStopContextV1* context);
 int mine_teleop_chassis_emergency_stop(void);
