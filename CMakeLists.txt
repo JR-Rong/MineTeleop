@@ -247,6 +247,48 @@ if(MINE_TELEOP_BUILD_CONTROL_CLIENT)
     INSTALL_RPATH "$ORIGIN/../lib"
   )
   install(TARGETS mine-teleop-control RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+
+  add_library(mine_teleop_desktop_host
+    cpp/apps/desktop_client/desktop_client_host.cpp
+  )
+  target_include_directories(mine_teleop_desktop_host
+    PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/cpp/apps/desktop_client
+  )
+  target_link_libraries(mine_teleop_desktop_host PUBLIC mine_teleop_runtime)
+  mine_teleop_enable_warnings(mine_teleop_desktop_host)
+
+  if(APPLE)
+    enable_language(OBJCXX)
+    add_executable(mine-teleop-desktop cpp/apps/desktop_client/desktop_client_macos.mm)
+    set_source_files_properties(
+      cpp/apps/desktop_client/desktop_client_macos.mm
+      PROPERTIES COMPILE_OPTIONS "-fobjc-arc"
+    )
+    target_link_libraries(mine-teleop-desktop
+      PRIVATE
+        mine_teleop_desktop_host
+        "-framework Cocoa"
+        "-framework WebKit"
+        "-framework QuartzCore"
+    )
+    mine_teleop_enable_warnings(mine-teleop-desktop)
+    install(TARGETS mine-teleop-desktop RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+  elseif(WIN32)
+    add_executable(mine-teleop-desktop WIN32 cpp/apps/desktop_client/desktop_client_win32.cpp)
+    target_link_libraries(mine-teleop-desktop
+      PRIVATE
+        mine_teleop_desktop_host
+        user32
+        gdi32
+        shell32
+    )
+    if(MSVC)
+      target_compile_options(mine-teleop-desktop PRIVATE /utf-8)
+    endif()
+    mine_teleop_enable_warnings(mine-teleop-desktop)
+    mine_teleop_copy_msvc_runtime(mine-teleop-desktop)
+    install(TARGETS mine-teleop-desktop RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+  endif()
 endif()
 
 # The receive-only bench also builds on macOS, without Linux camera sources.
@@ -771,6 +813,22 @@ if(MINE_TELEOP_BUILD_TESTS)
       COMMAND ${MINE_TELEOP_NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/cpp/tests/control_transport_worker.test.cjs)
     add_test(NAME mine-teleop-ice-page-tests
       COMMAND ${MINE_TELEOP_NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/cpp/tests/ice_page.test.cjs)
+  endif()
+  if(MINE_TELEOP_BUILD_CONTROL_CLIENT)
+    add_executable(mine-teleop-desktop-host-tests cpp/tests/desktop_client_host_tests.cpp)
+    target_link_libraries(mine-teleop-desktop-host-tests PRIVATE mine_teleop_desktop_host)
+    mine_teleop_enable_warnings(mine-teleop-desktop-host-tests)
+    add_test(NAME mine-teleop-desktop-host-tests COMMAND mine-teleop-desktop-host-tests)
+    set_tests_properties(mine-teleop-desktop-host-tests
+      PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 20)
+    if(APPLE)
+      add_test(
+        NAME mine-teleop-desktop-smoke-tests
+        COMMAND mine-teleop-desktop --smoke-test --video-backend=native
+      )
+      set_tests_properties(mine-teleop-desktop-smoke-tests
+        PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 20)
+    endif()
   endif()
   if(MINE_TELEOP_BUILD_CONTROL_CLIENT AND MINE_TELEOP_BUILD_SIGNALING_SERVER)
     add_executable(mine-teleop-ice-signaling-tests cpp/tests/ice_signaling_tests.cpp)

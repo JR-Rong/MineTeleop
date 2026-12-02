@@ -1,9 +1,9 @@
 # Mine Teleop
 
-Mine Teleop is now a native C++20 runtime. Vehicle media targets Ubuntu 22.04;
-the separated browser-based control client now builds natively on macOS arm64.
-Production control, signaling, driver-console, vehicle-media, recorder/uploader,
-and camera bridge entry points do not require Python.
+Mine Teleop is a native C++20 runtime. Vehicle media targets Ubuntu 22.04;
+the unified native desktop client (`mine-teleop-desktop`) and portable control client
+build natively on Windows and macOS. Production control, signaling, driver-console,
+vehicle-media, and camera bridge entry points do not require Python.
 
 ## Guides
 
@@ -15,13 +15,20 @@ and camera bridge entry points do not require Python.
 
 ## Runtime layout
 
-- `cpp/src/core.cpp`: control command validation, last-value mailbox, safety
-  state machine, vehicle adapter, telemetry, and YAML configuration.
+- `cpp/src/protocol_types.cpp`, `cpp/src/safety_state_machine.cpp`,
+  `cpp/src/vehicle_config.cpp`, `cpp/src/vehicle_adapter.cpp`,
+  `cpp/src/vehicle_control_service.cpp`: control protocol, unified `HOLD` safety
+  state machine, single-ABI chassis adapter, telemetry, and YAML configuration.
 - `cpp/src/http.cpp`: bundled-cURL client and vehicle signaling loop.
 - `cpp/src/websocket.cpp`: RFC 6455 handshake/frame transport for WSS clients
   and the authenticated server push channel.
-- `cpp/src/server.cpp`: native HTTP server, authenticated signaling service,
-  and browser driver console.
+- `cpp/src/http_server.cpp`, `cpp/src/mobile_approval.cpp`,
+  `cpp/src/signaling_service.cpp`, `cpp/src/driver_console_runtime.cpp`,
+  `cpp/web/console_page.html`: native HTTP server, isolated mobile approval,
+  authenticated signaling service, and driver console UI.
+- `cpp/apps/desktop_client/`: unified cross-platform native desktop client
+  (`mine-teleop-desktop` on Windows and macOS) hosting the Console Web UI,
+  Three.js 3D haul-truck view (`haul-truck.glb`), and synchronized native video sublayers.
 - `cpp/src/media.cpp`: direct V4L2 mmap capture, vendor-SDK camera capture, and
   native JPEG test frames.
 - `cpp/src/video.cpp`: unified hardware `VideoEncoder` selection with NVIDIA
@@ -29,8 +36,6 @@ and camera bridge entry points do not require Python.
 - `cpp/src/vehicle_signaling_client.cpp`, `cpp/src/vehicle_control_link.cpp`,
   `cpp/src/vehicle_control_recovery.cpp`, `cpp/src/vehicle_gst_pipeline.cpp`:
   modular multi-camera WebRTC/SRTP publishing, control transport, and recovery.
-- `cpp/src/upload.cpp`: atomic sidecar scanning, SHA-256 verification,
-  bandwidth limiting, and resumable local archive upload.
 - `cpp/bridges/mvs_camera_bridge.cpp`: optional Hikrobot MVS bridge.
 - `cpp/bridges/aravis_camera_bridge.cpp`: minimal Aravis/libusb USB3 Vision
   bridge for Basler and other GenICam cameras.
