@@ -30,6 +30,36 @@ void test_capture_timestamp_age() {
   expect(!checked_device_timestamp_us(-1, 0) && !checked_device_timestamp_us(1, 1000000) &&
       !checked_device_timestamp_us(std::numeric_limits<std::int64_t>::max(), 0),
       "malformed device timestamp overflowed or became valid");
+
+  // Tegra VI5 / RTCPU non-CLOCK_MONOTONIC timestamp domain: 3603ms behind
+  // CLOCK_MONOTONIC at VIDIOC_STREAMON must be calibrated without hiding a
+  // subsequent genuinely queued stale ring buffer.
+  const auto streamon = Clock::time_point(std::chrono::milliseconds(10000));
+  const auto poll_start_1 = Clock::time_point(std::chrono::milliseconds(10002));
+  const auto dqbuf_done_1 = Clock::time_point(std::chrono::milliseconds(10035));
+  const auto first_cal = calibrate_device_monotonic_timestamp_us(
+      6432000, streamon, poll_start_1, dqbuf_done_1, false, 30, 0, false);
+  expect(first_cal.offset_applied && first_cal.steady_us == 10001667,
+      "pre-STREAMON Tegra RTCPU clock domain was not calibrated on first frame");
+
+  // Next normal frame 33.333ms later keeps exact calibrated cadence.
+  const auto poll_start_2 = Clock::time_point(std::chrono::milliseconds(10036));
+  const auto dqbuf_done_2 = Clock::time_point(std::chrono::milliseconds(10068));
+  const auto second_cal = calibrate_device_monotonic_timestamp_us(
+      6465333, streamon, poll_start_2, dqbuf_done_2, false, 30,
+      first_cal.offset_us, first_cal.offset_applied);
+  expect(second_cal.offset_us == first_cal.offset_us && second_cal.steady_us == 10035000,
+      "calibrated V4L2 clock did not preserve hardware frame interval");
+
+  // Consumer stalls for 600ms so an old buffer sits queued before poll():
+  // queued_before_poll=true MUST preserve its 600ms stale age!
+  const auto poll_start_stalled = Clock::time_point(std::chrono::milliseconds(10668));
+  const auto dqbuf_done_stalled = Clock::time_point(std::chrono::milliseconds(10669));
+  const auto stalled_cal = calibrate_device_monotonic_timestamp_us(
+      6498666, streamon, poll_start_stalled, dqbuf_done_stalled, true, 30,
+      second_cal.offset_us, second_cal.offset_applied);
+  expect(stalled_cal.offset_us == second_cal.offset_us && stalled_cal.steady_us == 10068333,
+      "stalled V4L2 ring buffer was relabelled fresh by offset calibration");
 }
 } // namespace
 

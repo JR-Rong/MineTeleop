@@ -54,13 +54,14 @@ Element element(Pipeline& pipeline, const char* name) {
   expect(value != nullptr, "offline pipeline element missing");
   return value;
 }
-void push(GstElement* source, const Bytes& bytes, GstClockTime pts, bool corrupted = false) {
+void push(GstElement* source, const Bytes& bytes, GstClockTime pts, bool corrupted = false, bool delta = false) {
   auto* buffer = gst_buffer_new_allocate(nullptr, bytes.size(), nullptr);
   gst_buffer_fill(buffer, 0, bytes.data(), bytes.size());
   GST_BUFFER_PTS(buffer) = pts;
   GST_BUFFER_DTS(buffer) = GST_CLOCK_TIME_NONE;
   GST_BUFFER_DURATION(buffer) = 50 * GST_MSECOND;
   if (corrupted) GST_BUFFER_FLAG_SET(buffer, GST_BUFFER_FLAG_CORRUPTED);
+  if (delta) GST_BUFFER_FLAG_SET(buffer, GST_BUFFER_FLAG_DELTA_UNIT);
   expect(gst_app_src_push_buffer(GST_APP_SRC(source), buffer) == GST_FLOW_OK, "offline appsrc rejected test buffer");
 }
 template <typename Predicate> void eventually(Predicate predicate, std::string_view message) {
@@ -106,6 +107,11 @@ void test_send_freshness_probe() {
   eventually([&] { return state.dropped_invalid.load() == 1; }, "corrupted frame was not dropped");
   expect(state.invalid_sample_blocked.load() && state.invalid_brake_revision.load() == 1,
       "corrupted frame did not latch invalid brake revision");
+  expect(state.key_unit_requests.load() >= 1, "drop did not request upstream keyframe");
+  now_ms = 1640;
+  push(input.get(), frame, 630 * GST_MSECOND, false, true);
+  eventually([&] { return state.dropped_waiting_idr.load() == 1; }, "delta frame after drop was forwarded before IDR");
+  expect(state.blocked.load(), "delta frame after drop cleared blocked state before keyframe");
   now_ms = 1660;
   push(input.get(), frame, 650 * GST_MSECOND);
   expect(pull_pts(output.get()) == 650 * GST_MSECOND, "recovered fresh frame did not pass");
