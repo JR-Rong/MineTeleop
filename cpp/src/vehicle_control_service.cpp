@@ -820,10 +820,24 @@ void VehicleControlService::set_control_braking_wait(bool waiting, std::int64_t 
   // Any other fault that starts a braking wait ends an active hold first.
   if (waiting) end_transient_hold("fault_during_hold");
   control_braking_wait_ = waiting;
-  if (waiting) { recovery_brake_hold_ = true; recovery_cause_ = cause; }
-  else transient_hold_.escalation_cleared();
-  timing_rearm_required_ = true;
-  safety_.require_input_rearm();
+  if (waiting) {
+    recovery_cause_ = cause;
+    const bool active_driving_session = active_session_profile_.has_value() &&
+        (safety_.state() == SafetyState::ControlActive || safety_.state() == SafetyState::Hold);
+    if (active_driving_session) {
+      recovery_brake_hold_ = true;
+      timing_rearm_required_ = true;
+      safety_.require_input_rearm();
+    }
+  } else {
+    transient_hold_.escalation_cleared();
+    if (recovery_brake_hold_) {
+      timing_rearm_required_ = true;
+      safety_.require_input_rearm();
+    } else {
+      timing_rearm_required_ = false;
+    }
+  }
   evaluate_control_watchdog();
   if (waiting) apply_recovery_brake();
 }
@@ -1048,6 +1062,7 @@ bool VehicleControlService::refresh_adapter_safe_stop_state() noexcept {
 
 void VehicleControlService::clear_session_profile() noexcept {
   timing_rearm_required_ = false;
+  recovery_brake_hold_ = false;
   active_session_profile_.reset();
   last_effective_command_.reset();
   if (last_session_profile_result_) {

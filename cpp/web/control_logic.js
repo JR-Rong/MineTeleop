@@ -1124,6 +1124,12 @@
     if (!connected || !telemetry || hardStopVisible || telemetry.estop === true ||
         ['ESTOP', 'FAULT', 'TIMEOUT_BRAKE'].includes(telemetry.safety_state)) return hidden;
     const timing = telemetry.control_timing || {};
+    if (telemetry.safety_state === 'STANDBY' &&
+        telemetry.session_control_profile &&
+        telemetry.session_control_profile.active === false &&
+        timing.control_braking_wait !== true) {
+      return hidden;
+    }
     const waiting = timing.control_braking_wait === true;
     const holding = timing.recovery_brake_hold === true;
     const delayed = telemetry.safety_state === 'HOLD' || telemetry.safety_state === 'DEGRADED';

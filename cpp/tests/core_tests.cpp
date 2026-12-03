@@ -3391,6 +3391,51 @@ void test_time_and_input_faults_brake_independently_and_recover_without_new_prof
     expect(mine_teleop::ControlCommand::from_json(wire).estop, "legacy authenticated ESTOP depended on new health fields");
     service.close();
   }
+  {
+    auto config = mine_teleop::load_vehicle_config("configs/vehicle-agent.dev.yaml");
+    mine_teleop::test::LogicalTimeControlService standby_service(
+        config, "driver-001", "session-standby", "token",
+        std::make_unique<mine_teleop::MockVehicleAdapter>());
+    standby_service.start(0);
+    standby_service.set_control_braking_wait(true, 10, mine_teleop::ControlRecoveryCause::ControlLink);
+    expect(standby_service.control_braking_wait() &&
+        !standby_service.control_timing(10).at("recovery_brake_hold").get<bool>(),
+        "STANDBY startup wait falsely latched recovery_brake_hold before any active profile");
+    mine_teleop::SessionControlProfileRequest prof;
+    prof.vehicle_id = "vehicle-001";
+    prof.driver_id = "driver-001";
+    prof.session_id = "session-standby";
+    prof.control_token = "token";
+    prof.seq = 1;
+    expect(standby_service.receive_session_profile(prof, 20).accepted, "standby profile rejected");
+    mine_teleop::ControlCommand startup_neutral;
+    startup_neutral.vehicle_id = "vehicle-001";
+    startup_neutral.driver_id = "driver-001";
+    startup_neutral.session_id = "session-standby";
+    startup_neutral.control_token = "token";
+    startup_neutral.seq = 1;
+    startup_neutral.sent_at_utc_ms = 30;
+    startup_neutral.gear = "N";
+    expect(standby_service.receive_command(startup_neutral, 30).accepted, "startup neutral rejected");
+    standby_service.set_control_braking_wait(false, 50);
+    expect(!standby_service.control_braking_wait() &&
+        !standby_service.control_timing(50).at("recovery_brake_hold").get<bool>() &&
+        !standby_service.control_timing(50).at("rearm_required").get<bool>(),
+        "cleared STANDBY startup wait left bogus recovery_brake_hold or rearm_required");
+    mine_teleop::ControlCommand first_drive;
+    first_drive.vehicle_id = "vehicle-001";
+    first_drive.driver_id = "driver-001";
+    first_drive.session_id = "session-standby";
+    first_drive.control_token = "token";
+    first_drive.seq = 2;
+    first_drive.sent_at_utc_ms = 70;
+    first_drive.gear = "D";
+    first_drive.throttle = 0.4;
+    expect(standby_service.receive_command(first_drive, 70).accepted &&
+        standby_service.safety_state() == State::ControlActive,
+        "first motion command after cleared STANDBY startup wait was blocked");
+    standby_service.close();
+  }
   using Cause = mine_teleop::ControlRecoveryCause;
   using Phase = mine_teleop::ControlRecoveryPhase;
   mine_teleop::SessionControlRecoveryLatch latch;

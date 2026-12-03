@@ -1727,7 +1727,7 @@ void test_control_page_contract() {
           response.body.find("退出第 4/5 步未完成") != std::string::npos,
       "the control page does not explain the failed VCU gate or handshake step");
   expect(
-      response.body.find("实车调试限幅") != std::string::npos &&
+      response.body.find(">限幅参数</button>") != std::string::npos &&
           response.body.find("驾驶参数") != std::string::npos &&
           response.body.find("速度 PID 与升扭标定") != std::string::npos &&
           response.body.find("目标车速上限（km/h）") != std::string::npos &&
@@ -1814,12 +1814,10 @@ void test_control_page_contract() {
               "(vcuHandshake.state==='standby'||vcuHandshake.state==='disarmed')") !=
               std::string::npos &&
           response.body.find("return mockBench||parkedStandby") != std::string::npos &&
-          response.body.find("需人工打开并发送") != std::string::npos &&
-          response.body.find("defaultProfileAutoAttempted") == std::string::npos &&
-          response.body.find(
-              "prepareControlProfile(controlProfileState.requestedProfile,false)") ==
-              std::string::npos,
-      "legacy PID defaults can still auto-submit without explicit operator confirmation");
+          response.body.find("function maybeAutoSubmitInitialControlProfile()") != std::string::npos &&
+          response.body.find("controlProfileState.effectiveAppliedRevision>0") != std::string::npos &&
+          response.body.find("请点击右上角「限幅参数」应用") != std::string::npos,
+      "initial safe profile auto-sync is missing parking/single-shot bounds");
   expect(
       response.body.find("pidChanged=!prior||requested.consecutive_late_frame_limit!==prior.consecutive_late_frame_limit||requested.parking_idle_timeout_ms!==prior.parking_idle_timeout_ms||requested.critical_camera_stale_brake_ms!==prior.critical_camera_stale_brake_ms||requested.control_recovery_timeout_ms!==prior.control_recovery_timeout_ms||requested.speed_pid_kp!==prior.speed_pid_kp") !=
               std::string::npos &&
@@ -2199,9 +2197,9 @@ void test_control_page_contract() {
   expect(
       response.body.find("function controlProfileParkingReady()") !=
               std::string::npos &&
-          response.body.find("defaultProfileAutoAttempted") == std::string::npos &&
-          response.body.find(
-              "prepareControlProfile(controlProfileState.requestedProfile,false)") ==
+          response.body.find("if(wasAcknowledged||next.invalidated||next.acknowledged){if(typeof initialControlProfileAutoDone!=='undefined')initialControlProfileAutoDone=true}") !=
+              std::string::npos &&
+          response.body.find("controlProfileState.effectiveAppliedRevision>0") !=
               std::string::npos,
       "a completed VCU disconnect can silently reapply a legacy session profile");
   const auto neutralize_input = response.body.find(

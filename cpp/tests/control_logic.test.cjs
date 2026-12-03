@@ -1238,6 +1238,12 @@ test('recovered brake hold stays visible until fresh motion releases it', () => 
   }
   telemetry.control_timing.recovery_brake_hold = false;
   assert.equal(logic.deriveControlRecoveryPresentation(true, telemetry, true, false).visible, false);
+  const preProfileStandby = {
+    safety_state: 'STANDBY',
+    session_control_profile: {accepted: false, active: false, reason: 'not_received'},
+    control_timing: {control_braking_wait: false, recovery_brake_hold: true, rearm_required: true, control_recovery_cause: 'control_link', recovery_samples_healthy: true},
+  };
+  assert.equal(logic.deriveControlRecoveryPresentation(true, preProfileStandby, true, false).visible, false);
 });
 
 test('recovery guidance uses current four readiness causes rather than the first historical cause', () => {
