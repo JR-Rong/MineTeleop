@@ -24,6 +24,8 @@ option(
   OFF
 )
 option(MINE_TELEOP_BUILD_CONTROL_CLIENT "Build the portable control client" ON)
+option(MINE_TELEOP_DESKTOP_NATIVE_RECEIVER "Enable native GStreamer receiver and DataChannel control in mine-teleop-desktop when available" ON)
+option(MINE_TELEOP_REQUIRE_DESKTOP_NATIVE_RECEIVER "Fail CMake configuration if native GStreamer packages for mine-teleop-desktop are missing" OFF)
 option(MINE_TELEOP_BUILD_SIGNALING_SERVER "Build the standalone signaling server" ON)
 option(MINE_TELEOP_BUILD_VEHICLE_RUNTIME "Build Linux vehicle media and packaging targets" ${MINE_TELEOP_VEHICLE_DEFAULT})
 option(MINE_TELEOP_BUILD_BENCH_PROBES "Build explicit camera bench tools (never automatic tests)" OFF)
@@ -254,7 +256,35 @@ if(MINE_TELEOP_BUILD_CONTROL_CLIENT)
   target_include_directories(mine_teleop_desktop_host
     PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/cpp/apps/desktop_client
   )
-  target_link_libraries(mine_teleop_desktop_host PUBLIC mine_teleop_runtime)
+  target_link_libraries(mine_teleop_desktop_host PUBLIC mine_teleop_runtime PRIVATE mine_teleop_bench)
+  if(MINE_TELEOP_DESKTOP_NATIVE_RECEIVER AND (APPLE OR WIN32))
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+      pkg_check_modules(DESKTOP_GST QUIET IMPORTED_TARGET
+        gstreamer-1.0>=1.20 gstreamer-app-1.0>=1.20 gstreamer-sdp-1.0>=1.20
+        gstreamer-webrtc-1.0>=1.20 gstreamer-rtp-1.0>=1.20 gstreamer-video-1.0>=1.20 nice>=0.1.18)
+      if(APPLE)
+        pkg_check_modules(DESKTOP_GL QUIET IMPORTED_TARGET gstreamer-gl-1.0>=1.22)
+      else()
+        pkg_check_modules(DESKTOP_GL QUIET IMPORTED_TARGET gstreamer-gl-1.0>=1.20)
+      endif()
+    endif()
+    set(MINE_TELEOP_DESKTOP_GST_USABLE FALSE)
+    if(DESKTOP_GST_FOUND AND DESKTOP_GL_FOUND)
+      if(NOT APPLE OR NOT DESKTOP_GST_gstreamer-1.0_VERSION VERSION_LESS 1.22)
+        set(MINE_TELEOP_DESKTOP_GST_USABLE TRUE)
+      endif()
+    endif()
+    if(MINE_TELEOP_DESKTOP_GST_USABLE)
+      target_compile_definitions(mine_teleop_desktop_host PUBLIC MINE_TELEOP_DESKTOP_HAS_NATIVE_RECEIVER=1)
+      target_link_libraries(mine_teleop_desktop_host PRIVATE PkgConfig::DESKTOP_GST PkgConfig::DESKTOP_GL)
+      message(STATUS "mine-teleop-desktop: native GStreamer receiver + DataChannel enabled (${DESKTOP_GST_gstreamer-1.0_VERSION})")
+    elseif(MINE_TELEOP_REQUIRE_DESKTOP_NATIVE_RECEIVER)
+      message(FATAL_ERROR "MINE_TELEOP_REQUIRE_DESKTOP_NATIVE_RECEIVER is ON, but GStreamer/GL/libnice pkg-config packages were not found")
+    else()
+      message(STATUS "mine-teleop-desktop: GStreamer packages not found in PKG_CONFIG_PATH; building fallback WebRtcElement backend")
+    endif()
+  endif()
   mine_teleop_enable_warnings(mine_teleop_desktop_host)
 
   if(APPLE)
@@ -274,7 +304,12 @@ if(MINE_TELEOP_BUILD_CONTROL_CLIENT)
     mine_teleop_enable_warnings(mine-teleop-desktop)
     install(TARGETS mine-teleop-desktop RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
   elseif(WIN32)
-    add_executable(mine-teleop-desktop WIN32 cpp/apps/desktop_client/desktop_client_win32.cpp)
+    add_executable(
+      mine-teleop-desktop
+      WIN32
+      cpp/apps/desktop_client/desktop_client_win32.cpp
+      packaging/desktop/mine_teleop_desktop.rc
+    )
     target_link_libraries(mine-teleop-desktop
       PRIVATE
         mine_teleop_desktop_host

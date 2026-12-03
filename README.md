@@ -27,8 +27,9 @@ vehicle-media, and camera bridge entry points do not require Python.
   `cpp/web/console_page.html`: native HTTP server, isolated mobile approval,
   authenticated signaling service, and driver console UI.
 - `cpp/apps/desktop_client/`: unified cross-platform native desktop client
-  (`mine-teleop-desktop` on Windows and macOS) hosting the Console Web UI,
-  Three.js 3D haul-truck view (`haul-truck.glb`), and synchronized native video sublayers.
+  (`mine-teleop-desktop` on Windows and macOS, see [docs/desktop-control.md](docs/desktop-control.md))
+  with C++ GStreamer native video decoding (`vtdec_hw` / `d3d11h264dec` + `glimagesink` sublayers),
+  in-process C++ `GstWebRTCDataChannel` 20 Hz control, and pure HUD + Three.js 3D haul-truck view (browser WebRTC disabled).
 - `cpp/src/media.cpp`: direct V4L2 mmap capture, vendor-SDK camera capture, and
   native JPEG test frames.
 - `cpp/src/video.cpp`: unified hardware `VideoEncoder` selection with NVIDIA

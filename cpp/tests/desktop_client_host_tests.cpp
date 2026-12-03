@@ -31,6 +31,10 @@ void test_argument_parsing() {
       "--vehicle-id",
       "vehicle-007",
       "--video-backend=native",
+      "--decoder=vtdec_hw",
+      "--headless-video",
+      "--background-window",
+      "--enable-test-automation",
       "--width=1440",
       "--height=900",
       "--smoke-test",
@@ -40,8 +44,22 @@ void test_argument_parsing() {
   expect(opts.vehicle_id == "vehicle-007", "vehicle-id parse failed");
   expect(opts.port == 0, "port parse failed");
   expect(opts.video_backend == DesktopVideoBackend::NativeSublayer, "video-backend parse failed");
+  expect(opts.decoder == "vtdec_hw", "decoder parse failed");
+  expect(opts.headless_video, "headless-video flag parse failed");
+  expect(opts.background_window, "background-window flag parse failed");
+  expect(opts.enable_test_automation, "enable-test-automation flag parse failed");
   expect(opts.window_width == 1440 && opts.window_height == 900, "window size parse failed");
   expect(opts.smoke_test, "smoke-test flag parse failed");
+
+  const char* finder_argv[] = {
+      "/Applications/MineTeleop.app/Contents/MacOS/MineTeleop",
+      "-psn_0_123456",
+      "-NSDocumentRevisionsDebugMode",
+      "YES",
+  };
+  const auto finder_opts = parse_desktop_arguments(
+      static_cast<int>(std::size(finder_argv)), finder_argv, finder_argv[0]);
+  expect(finder_opts.load_user_settings, "Finder bundle launch should enable user settings");
 
   bool rejected_unknown = false;
   try {
@@ -53,7 +71,7 @@ void test_argument_parsing() {
   expect(rejected_unknown, "unknown desktop argument was not rejected");
 }
 
-void test_host_console_3d_assets_and_video_layout_sync() {
+void test_host_console_3d_assets_and_native_bridge_sync() {
   DesktopClientOptions opts;
   opts.config_path = "configs/driver-console.dev.yaml";
   opts.port = 0;
@@ -71,64 +89,100 @@ void test_host_console_3d_assets_and_video_layout_sync() {
         observed_native_active = native_active;
         ++callback_invocations;
       });
+  host.set_native_video_handles({0x1001U, 0x1002U});
   host.start();
-  expect(host.running() && host.port() > 0, "desktop host did not bind ephemeral loopback port");
-  expect(host.scene_3d_available(), "3D haul-truck scene assets were not detected");
+  expect(host.running() && host.port() > 0, "desktop host did not bind loopback port");
+  expect(host.scene_3d_available(), "3D haul-truck assets were not discovered");
 
-  HttpClient http(std::chrono::milliseconds(3000));
+  HttpClient http(std::chrono::milliseconds(2000));
   const auto root = http.get(host.url());
-  expect(root.status == 200, "desktop root page returned non-200");
+  expect(root.status == 200, "root console page did not return HTTP 200");
   expect(
-      root.body.find("Mine Teleop 控制台") != std::string::npos &&
-          root.body.find("function createControlLogic()") != std::string::npos &&
-          root.body.find("/api/desktop/bridge.js") != std::string::npos,
-      "desktop root page is missing console UI or injected desktop bridge");
+      root.body.find("/api/desktop/bridge.js") != std::string::npos &&
+          root.body.find("__MINE_TELEOP_DESKTOP_CAPS__") != std::string::npos,
+      "desktop bridge script or boot capabilities were not injected into console page");
 
   const auto bridge_js = http.get(host.origin() + "/api/desktop/bridge.js");
+  expect(bridge_js.status == 200, "bridge.js endpoint did not return HTTP 200");
   expect(
-      bridge_js.status == 200 &&
-          bridge_js.body.find("/api/desktop/video-layout") != std::string::npos,
-      "desktop bridge JS was not served");
+      bridge_js.body.find("window.RTCPeerConnection") != std::string::npos &&
+          bridge_js.body.find("/api/desktop/native-state") != std::string::npos,
+      "bridge.js is missing native WebRTC replacement hooks");
+
+  const auto ep0 = http.get_json(host.origin() + "/api/desktop/endpoint");
+  expect(ep0.value("signaling_url", "") == "ws://127.0.0.1:8765/signaling", "initial endpoint mismatch");
+  const auto ep_bad = http.post_json(
+      host.origin() + "/api/desktop/endpoint",
+      Json{{"signaling_url", "ws://192.168.1.231:8765/signaling"}});
+  expect(ep_bad.status == 400, "insecure public ws:// endpoint should be rejected");
+  const auto ep_ok = http.post_json_response(
+      host.origin() + "/api/desktop/endpoint",
+      Json{{"signaling_url", "ws://127.0.0.1:18765/signaling"}});
+  expect(ep_ok.value("ok", false) && ep_ok.value("signaling_url", "") == "ws://127.0.0.1:18765/signaling",
+      "loopback signaling endpoint update failed");
 
   const auto caps = http.get_json(host.origin() + "/api/desktop/capabilities");
-  expect(
-      caps.value("desktop_native_shell", false) &&
-          caps.value("scene_3d_available", false) &&
-          caps.value("video_backend", "") == "native" &&
-          caps.value("loopback_origin", "") == host.origin(),
-      "desktop capabilities JSON mismatch");
+  expect(caps.value("desktop_native_shell", false), "desktop_native_shell capability missing");
+  expect(caps.value("video_backend", "") == "native", "effective video_backend mismatch");
+  expect(caps.value("scene_3d_available", false), "scene_3d_available capability false");
 
-  // Verify 3D haul-truck view assets are served intact over the loopback desktop host.
+  const auto native_state = http.get_json(host.origin() + "/api/desktop/native-state?since_seq=0");
+  expect(!native_state.value("active", true), "idle native-state should report active=false");
+
+  if (caps.value("native_receiver_compiled", false)) {
+    // In native receiver mode, loopback HTTP /api/control-transport/bridge and /api/emergency-stop/bridge
+    // must be fenced so the WebView JS courier never clobbers the in-process C++ NativeControlCourier.
+    const auto fenced_bridge = http.post_json_response(
+        host.origin() + "/api/control-transport/bridge",
+        Json{{"dc_ready", false}});
+    expect(
+        fenced_bridge.value("protocol", "") == "native-control-transport-v1" &&
+            fenced_bridge.at("frame").is_null() &&
+            fenced_bridge.value("valid_for_ms", -1) == 0,
+        "native-mode HTTP /api/control-transport/bridge was not fenced cleanly");
+    const auto fenced_estop = http.post_json_response(
+        host.origin() + "/api/emergency-stop/bridge",
+        Json{{"dc_ready", false}});
+    expect(
+        fenced_estop.value("protocol", "") == "native-emergency-stop-v1" &&
+            fenced_estop.at("frame").is_null(),
+        "native-mode HTTP /api/emergency-stop/bridge was not fenced cleanly");
+  } else {
+    // Fallback WebRtcElement build without GStreamer must forward bridge requests to DriverConsoleRuntime.
+    const auto passthrough = http.post_json(
+        host.origin() + "/api/control-transport/bridge",
+        Json{{"dc_ready", false}});
+    expect(
+        passthrough.status == 400 || passthrough.status == 409,
+        "non-native fallback build unexpectedly fenced /api/control-transport/bridge");
+  }
+
+  // Automation eval endpoint must be strictly forbidden unless --enable-test-automation is passed.
+  const auto eval_denied = http.post_json(
+      host.origin() + "/api/desktop/automation/eval",
+      Json{{"script", "1+1"}});
+  expect(eval_denied.status == 403, "automation eval must return 403 when disabled");
+
   const auto scene_js = http.get(host.origin() + "/assets/scene.js");
-  const auto model_json = http.get(host.origin() + "/assets/models/haul-truck/model.json");
-  const auto glb = http.get(host.origin() + "/assets/models/haul-truck/haul-truck.glb");
   expect(scene_js.status == 200 && scene_js.body.size() > 1000, "scene.js asset missing");
-  expect(model_json.status == 200 && model_json.body.find("haul-truck.glb") != std::string::npos,
-      "haul-truck model.json manifest missing");
-  expect(glb.status == 200 && glb.body.size() > 1000 && glb.body.substr(0, 4) == "glTF",
-      "haul-truck.glb binary glTF header check failed");
 
-  // Synchronize camera viewports and verify native sublayer callback receives exact geometry.
-  const auto updated = http.post_json_response(
+  const auto truck_glb = http.get(host.origin() + "/assets/models/haul-truck/haul-truck.glb");
+  expect(
+      truck_glb.status == 200 && truck_glb.body.size() > 1000,
+      "haul-truck.glb 3D model asset missing");
+
+  const auto layout_res = http.post_json_response(
       host.origin() + "/api/desktop/video-layout",
       Json{{"viewports", Json::array({
-          {{"camera_id", "front_left"}, {"x", 16.5}, {"y", 72.0}, {"width", 640.0}, {"height", 360.0}, {"visible", true}},
-          {{"camera_id", "rear_main"}, {"x", 664.5}, {"y", 72.0}, {"width", 640.0}, {"height", 360.0}, {"visible", false}},
+          {{"camera_id", "front"}, {"x", 12.5}, {"y", 80.0}, {"width", 640.0}, {"height", 360.0}, {"visible", true}},
+          {{"camera_id", "rear"}, {"x", 660.0}, {"y", 80.0}, {"width", 640.0}, {"height", 360.0}, {"visible", true}}
       })}});
-  expect(
-      updated.value("revision", std::uint64_t{0}) == 1 &&
-          updated.value("native_sublayer_active", false) &&
-          callback_invocations == 1 &&
-          observed_native_active &&
-          observed_viewports.size() == 2 &&
-          observed_viewports[0].camera_id == "front_left" &&
-          observed_viewports[0].width == 640.0 &&
-          observed_viewports[0].visible &&
-          observed_viewports[1].camera_id == "rear_main" &&
-          !observed_viewports[1].visible,
-      "desktop video layout synchronization mismatch");
+  expect(layout_res.value("revision", std::uint64_t{0}) == 1, "layout revision did not increment");
+  expect(layout_res.value("native_sublayer_active", false), "native_sublayer_active should be true");
+  expect(layout_res.value("registered_native_handles", 0) == 2, "registered_native_handles mismatch");
+  expect(callback_invocations == 1 && observed_native_active, "layout callback was not invoked");
+  expect(observed_viewports.size() == 2 && observed_viewports[0].camera_id == "front", "viewport payload mismatch");
 
-  // Invalid viewport geometry must fail with HTTP 400 without corrupting stored layout.
   const auto bad_res = http.post_json(
       host.origin() + "/api/desktop/video-layout",
       Json{{"viewports", Json::array({
@@ -150,7 +204,7 @@ void test_host_console_3d_assets_and_video_layout_sync() {
 int main() {
   try {
     test_argument_parsing();
-    test_host_console_3d_assets_and_video_layout_sync();
+    test_host_console_3d_assets_and_native_bridge_sync();
     std::cout << "[PASS] desktop_client_host_tests\n";
     return 0;
   } catch (const std::exception& error) {

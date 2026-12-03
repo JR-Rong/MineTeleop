@@ -572,6 +572,8 @@ struct Track {
   Json counters() {
     std::lock_guard lock(mutex);
     return {{"pad", pad}, {"camera_id", camera_id}, {"decoded", decoded}, {"consumed", consumed}, {"drawn", drawn_events.size()},
+            {"last_consumed_ms", last_consumed}, {"rtp_packets", rtp_packets},
+            {"rtp_unique_frames", rtp_timestamps.size()},
             {"first_rtp_ssrc", first_rtp_ssrc ? Json(*first_rtp_ssrc) : Json(nullptr)},
             {"other_rtp_ssrc_packets", other_rtp_ssrc_packets},
             {"decode_count", decode_ms.count}, {"decode_sum_ms", decode_ms.sum}};
@@ -744,6 +746,20 @@ class Receiver {
     g_signal_emit_by_name(peer_, "add-ice-candidate", candidate.value("sdpMLineIndex", 0U), candidate.at("candidate").get<std::string>().c_str());
   }
   Json selected_pair() { std::lock_guard lock(mutex_); return selected_pair_; }
+  std::string peer_connection_state() const {
+    if (!peer_ || stopped_.load()) return "closed";
+    GstWebRTCPeerConnectionState state = GST_WEBRTC_PEER_CONNECTION_STATE_NEW;
+    g_object_get(peer_, "connection-state", &state, nullptr);
+    switch (state) {
+      case GST_WEBRTC_PEER_CONNECTION_STATE_NEW: return "new";
+      case GST_WEBRTC_PEER_CONNECTION_STATE_CONNECTING: return "connecting";
+      case GST_WEBRTC_PEER_CONNECTION_STATE_CONNECTED: return "connected";
+      case GST_WEBRTC_PEER_CONNECTION_STATE_DISCONNECTED: return "disconnected";
+      case GST_WEBRTC_PEER_CONNECTION_STATE_FAILED: return "failed";
+      case GST_WEBRTC_PEER_CONNECTION_STATE_CLOSED: return "closed";
+    }
+    return "new";
+  }
   detail::NativeControlChannel* control_channel() { return control_channel_.get(); }
   detail::DtlsRecordTrace::Batch drain_dtls_trace() { return dtls_trace_->drain(); }
   std::deque<Json> candidates() { std::lock_guard lock(mutex_); std::deque<Json> result; result.swap(candidates_); return result; }

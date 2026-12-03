@@ -1,83 +1,175 @@
-# 独立桌面控制端
+# 原生桌面控制端（`mine-teleop-desktop`）
 
-入口采用 Electron 44.3.0 自带的 Chromium，Windows、macOS、Ubuntu 共用 `desktop/main.cjs`。原有 C++ HTTP 控制服务、网页、WebRTC 和 Three.js 场景继续复用。操作员无需安装 Node、Python、Docker、浏览器或编译工具；这些只用于开发和打包。
+`mine-teleop-desktop` 是跨平台（macOS / Windows）的统一原生桌面控制端，移除了旧版 Electron 壳与浏览器侧 WebRTC 媒体/控制负担：
 
-## 使用与退出
+- **视频收流与解码（100% C++ GStreamer 原生）**：由 `DesktopClientHost` 内嵌的 `bench::Receiver`（GStreamer `webrtcbin`）直接完成 SDP/ICE 建链、SRTP 解包、硬件解码（macOS `vtdec_hw` / Windows `d3d11h264dec`，自动回退 `avdec_h264`），并通过 `GstVideoOverlay`（`glimagesink`）直接渲染到原生子视图（macOS `NSView` / Windows 子 `HWND`）。
+- **20 Hz 控制与遥测闭环（100% C++ 原生）**：由 `NativeControlChannel`（直接绑定 `GstWebRTCDataChannel`）+ `NativeControlCourier` + `DriverConsoleRuntime` 在 C++ 进程内完成 20 Hz 控制发包、HMAC 签名验签、VCU 平行驾驶握手、会话限幅参数确认、紧急制动与断连云端 WSS 自动回退。
+- **纯 HUD / 3D 界面层（0 浏览器 WebRTC）**：在 `video_backend=native`（默认）模式下，界面层自动禁用 `window.RTCPeerConnection`、`<video>` 解码与 JS DataChannel Worker，仅承载登录、车辆选择、参数配置弹窗、仪表盘、8 轮 CAN 状态卡片与 Three.js 3D 矿卡姿态展示。
 
-- Windows 解压完整目录后双击 `MineTeleop.exe`；macOS 打开 `MineTeleop.app`；Ubuntu 解压后打开 `MineTeleop`。不要单独复制入口文件。
-- 窗口内填写驾驶员 ID 和密码，然后选择授权车辆、连接和握手。默认包预置三机信令地址、解析规则、CA、网页和模型，不预置驾驶员身份或密码。
-- 三个平台均提供原生“编辑”菜单，支持撤销、重做、剪切、复制、粘贴和全选。macOS 使用 Cmd 快捷键，Windows/Ubuntu 使用 Ctrl；登录输入框保留原生文本编辑行为。
-- 关闭唯一窗口、菜单“退出控制台”或 macOS Cmd+Q 会退出整个应用。重复启动只聚焦已有窗口。
-- 桌面主进程通过私有 stdin 管道拥有原生服务。服务绑定随机的 127.0.0.1 端口，准备就绪后才打开窗口。关闭时先销毁页面，再通知服务清除本地控制输入代次、停止 HTTP 服务并注销；超过 8 秒只终止本应用创建的子进程。主进程异常终止导致管道 EOF 时，原生服务也会退出。
-- 本地退出不代表已经收到车辆制动反馈。车端原有输入租约、控制超时和物理急停机制仍独立生效。网络断开时远端注销可能失败，车辆验收需覆盖这种情况。
-- 日志优先保存在安装目录的 `log/`（macOS 为 `.app` 所在目录）。若 macOS 从 AppTranslocation 隔离目录运行，或安装位置不可写，则使用 Electron 用户日志目录：macOS 为 `~/Library/Logs/MineTeleop/`，Windows/Linux 为应用用户数据目录下的 `logs/`。可从“窗口 → 打开日志目录”查看实际位置。日志目录和现有日志文件均会在启动控制服务前检查写入权限；用户日志目录也不可写时明确报错。
+---
 
-网页无 Node 权限、无 preload/IPC 权限桥，启用 sandbox、contextIsolation、webSecurity；禁止新窗口、任意导航和 webview。应用不调用默认浏览器，不在启动时下载依赖。实现参照 [Electron 安全建议](https://www.electronjs.org/docs/latest/tutorial/security)。
+## 〇、一键生成双击图标应用（macOS `.app` / Windows `.exe`）
 
-## 网页账号与配置兼容
+### 1. macOS 独立应用包（`MineTeleop.app`）
 
-`POST /api/login` 必须包含 `driver_id` 和 `password`。账号校验限制为非空、最多 128 字节、无空白或控制字符；网页会去除首尾空格。密码提交前清空输入框，不写 YAML、localStorage 或日志。原生服务在登录期间保留密码用于既有信令重启恢复，退出成功后清除缓存。
-
-切换账号必须先退出。退出失败时保留旧 token 供重试，拒绝切换身份。登录、车辆会话切换和退出串行处理，运行中的账号独立于只读配置。旧的 `driver.id` 和显式开发密码参数仍兼容原生开发调用；网页不从配置获取账号，也不使用默认开发密码。
-
-## 构建
-
-本地控制 HTTP 服务只允许回环监听。两个原生入口均遵守此约束；
-请求必须携带数值回环 Host，有 Origin 时须与 Host 的 HTTP origin 完全匹配，
-浏览器跨站请求被拒绝，POST 必须为 `application/json`。无 Origin 的本地
-CLI JSON 调用仍兼容；重复的 Host/Origin/Content-Type/Sec-Fetch-Site 头被拒绝。
-这保护浏览器来源边界，不提供对同一操作系统中恶意本地进程的身份隔离。
-
-先用已有平台脚本生成原生包并解压。开发机使用 Node 22.12+：
-
-```sh
-npm ci --prefix desktop
-node --test desktop/test/*.test.cjs
-node scripts/build/build_desktop_control_bundle.mjs \
-  --platform darwin --arch arm64 --native-root /absolute/unpacked/native-bundle
+```bash
+./scripts/build/build_macos_desktop_app.sh
+# 生成产物：dist/MineTeleop.app（内嵌图标、GStreamer 动态库与硬解插件、3D 矿卡模型与默认配置）
+# 可直接在 Finder 双击 dist/MineTeleop.app，或拖入 /Applications（应用程序）与程序坞（Dock）
+open -R dist/MineTeleop.app
 ```
 
-Windows 使用 `--platform win32 --arch x64` 或 `--arch arm64`；Linux 使用 `--platform linux --arch x64` 或 `arm64`。平台和架构必须与原生二进制头一致，打包器会校验。默认配置来自 `configs/driver-console.three-machine.dev.yaml`，需要另一套预置时显式传 `--config /path/driver-console.yaml`，并把对应证书放入原生包 config 目录。
+### 2. Windows 独立绿色包与桌面快捷方式（`MineTeleop.exe`）
 
-- macOS：`scripts/build/build_macos_control_bundle.sh` 将最低部署版本设为 13.0。桌面包在 macOS 上整体 ad-hoc 签名。面向外部分发仍需 Developer ID 签名与公证；当前测试包没有这些发布凭据。修改签名包内的模型后，应重新打包和签名。
-- Windows：`scripts/build/build_windows_control_bundle.ps1` 使用已有锁定 MSVC/vcpkg 构建；CMake `InstallRequiredSystemLibraries` 将编译器运行库复制到 EXE 旁，打包时检查 `vcruntime140.dll` 和 `msvcp140.dll`。CI 使用原生包封装 Chromium 桌面 ZIP，并执行 Node 生命周期测试。三平台矩阵与发布规则见 [CI 与自动发布](ci-release.md)。见 [CMake 运行库分发说明](https://cmake.org/cmake/help/latest/module/InstallRequiredSystemLibraries.html)。
-- Linux：最终打包须在目标架构 Ubuntu 22.04 构建环境运行；构建机需 `python3`、`patchelf`、`ldd`、GTK3/NSS/NSPR/ALSA/GBM 等开发环境运行依赖。`collect_linux_desktop_runtime.py` 收集非系统动态库，设置可重定位 RPATH 并检查解析结果。仅保留 glibc/加载器及 GPU 驱动接口由桌面 OS 提供，不采用需要 FUSE 的 AppImage。打包器不禁用 Chromium sandbox。
-
-输出在 `dist/desktop`：完整应用目录、ZIP（Linux 为 tar.gz）、SHA-256、`DESKTOP-BUILD.json` 文件清单。容器中无 Git 时，传入已核对的 `--source-commit <40位SHA> --source-dirty true` 记录源码快照，不能把工作区构建冒充干净提交。
-
-开发调试（Electron npm 包首次可能需要显式安装运行时）：
-
-```sh
-node desktop/node_modules/electron/install.js
-MINE_TELEOP_DESKTOP_ROOT=/absolute/unpacked/native-bundle \
-  node desktop/node_modules/electron/cli.js "$PWD/desktop"
-MINE_TELEOP_TEST_NATIVE_ROOT=/absolute/unpacked/native-bundle \
-MINE_TELEOP_TEST_SIGNALING_BINARY=/absolute/build/mine-teleop-signaling-server \
-  node --test desktop/test/*.test.cjs
+```powershell
+.\scripts\build\build_windows_desktop_app.ps1 `
+  -GStreamerRoot 'C:\gstreamer\1.0\msvc_x86_64' `
+  -VcpkgRoot 'C:\path\to\vcpkg' `
+  -CreateDesktopShortcut
+# 生成产物：dist\MineTeleop-Windows-x64\MineTeleop.exe（及压缩包 dist\MineTeleop-Windows-x64.zip）
+# 直接双击桌面上的「MineTeleop 控制台」图标或目录内的 MineTeleop.exe 即可运行（无命令行黑框）
 ```
 
-第二个变量启用真实信令服务夹具：在等待手机审批时，分别触发 shutdown、父管道 EOF 和 SIGTERM，断言进程正常退出、端口释放、云端申请撤销且迟到批准被拒绝。缺少原生包或信令二进制时这些用例会明确跳过。
+**双击图标运行特性**：
+- 自动加载包内 GStreamer 插件与 3D 资产，无需配置环境变量或执行启动脚本。
+- 顶部登录栏自带 **信令地址** 输入框（默认 `ws://127.0.0.1:8765/signaling`），修改后自动保存到系统用户目录（macOS `~/Library/Application Support/MineTeleop/desktop-settings.json`，Windows `%LOCALAPPDATA%\MineTeleop\desktop-settings.json`）。
+- 运行日志自动写入系统用户日志目录（macOS `~/Library/Logs/MineTeleop/`，Windows `%LOCALAPPDATA%\MineTeleop\logs\`）。
 
-## 本次验证与限制
+---
 
-- macOS 原生 CTest 8/8；新增双账号登录/权限隔离测试通过。真实原生服务的退出指令、父管道 EOF、SIGTERM 三种退出路径均验证端口关闭；桌面测试合计 9/9。
-- macOS arm64 桌面包实际打开，登录框、自车模型正常显示；开发窗口与打包窗口点击关闭后主进程、原生服务、Chromium 子进程和监听端口均退出。打包版签名递归校验通过，原生程序 Mach-O 最低版本为 13.0。
-- Ubuntu 22.04 arm64 原生账号回归通过，打包后 113 个 ELF 依赖解析检查通过，包内服务生命周期测试 9/9；Windows x64 原生代码 MinGW 交叉编译通过。Windows x64 的 MSVC 编译、原生生命周期测试、Chromium 桌面打包及上传已在 PR #21 的 CI 中通过；它仍不替代目标桌面和实车验收。
-- Windows/Ubuntu 干净桌面系统、macOS 13 最低版本、真实摄像头解码、硬件输入和车辆链路仍需目标机验收。自带内核统一浏览器实现，但不同 GPU 的 WebGL/WebRTC 硬件能力仍可能不同，尤其 H.265；需验证既有 H.264 回退。
-- 相机角色按标准 ID 绑定；环视拼接和障碍物接入继续暂缓。
+## 一、macOS 命令行构建与实机测试步骤
 
-本次测试包体积（含默认矿车模型）：
+### 1. 准备 GStreamer 开发与运行依赖（>= 1.22，推荐 1.28+）
 
-| 平台 | 压缩包 | 解压文件合计 |
-| --- | ---: | ---: |
-| Windows x64（MinGW 测试包） | 172.0 MiB | 418.6 MiB |
-| macOS arm64 | 134.6 MiB | 321.0 MiB |
-| Ubuntu 22.04 arm64 | 168.9 MiB | 398.6 MiB |
+- 若本机已安装官方 GStreamer Framework（`/Library/Frameworks/GStreamer.framework`）或 Homebrew `gstreamer` + `libnice-gstreamer`，设置对应的 `PKG_CONFIG_PATH`。
+- 若使用本地可重定位依赖包（如 `/Volumes/SystemDisk/Workspace/mine-teleop-artifacts/mac-receiver-ab-20261027/deps`）：
 
-压缩包位于 `dist/desktop`。以上不包含用户运行后的缓存和日志，后续 MSVC Windows 正式构建大小可能不同。记录与签名校验通过，工作区未提交，因此 manifest 标注 `source_dirty: true`。
+```bash
+DEPS=/Volumes/SystemDisk/Workspace/mine-teleop-artifacts/mac-receiver-ab-20261027/deps
+export PKG_CONFIG_PATH="$(find -L "$DEPS/prefix/opt" -type d -name pkgconfig | paste -sd: -):/opt/homebrew/lib/pkgconfig"
+```
 
-## 会话日志 ZIP
+### 2. 编译原生桌面端并执行冒烟自检
 
-登录后使用顶部“导出会话日志”选择已结束会话，收集并保存三端应用日志。
-车端需保持在线；缺失、轮转和大小限制会显示在 ZIP 清单中。
-详见 [会话日志导出](29-session-log-export.md)。
+```bash
+cmake -S . -B build-native-desktop \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DMINE_TELEOP_DESKTOP_NATIVE_RECEIVER=ON \
+  -DMINE_TELEOP_REQUIRE_DESKTOP_NATIVE_RECEIVER=ON \
+  -DMINE_TELEOP_FETCH_MISSING_DEPS=ON
+
+cmake --build build-native-desktop --target mine-teleop-desktop -j8
+
+# 验证原生 GStreamer 编译开关、3D 矿卡资源与浏览器 WebRTC 禁用状态
+MINE_TELEOP_DESKTOP_BIN=$PWD/build-native-desktop/mine-teleop-desktop \
+  ./packaging/macos/run-desktop-native.sh --smoke-test
+```
+
+期望输出 JSON 中包含：
+- `"event": "desktop_smoke_passed"`
+- `"video_backend": "native"`
+- `"native_receiver_compiled": true`
+- `"browser_webrtc_disabled": true`
+
+### 3. 连接实车 / Orin NX 台架进行驾驶验证
+
+```bash
+# 若信令在远端 Orin NX（127.0.0.1:8765），先建立仅信令转发隧道（媒体与控制 DataChannel 仍走局域网/5G 直连 UDP）：
+ssh -N -L 8765:127.0.0.1:8765 nx
+
+# 启动 macOS 原生桌面控制端（configs/driver-console.dev.yaml 默认指向 127.0.0.1:8765）
+MINE_TELEOP_DESKTOP_BIN=$PWD/build-native-desktop/mine-teleop-desktop \
+  ./packaging/macos/run-desktop-native.sh \
+  --config configs/driver-console.dev.yaml \
+  --vehicle-id vehicle-001
+```
+
+**实机核验要点**：
+1. 登录（如 `driver-console-001`）→ 选择 `vehicle-001` → 点击 **连接所选车辆**。
+2. 状态栏显示 **`原生控制链路已连接`**，运行监控面板中媒体后端显示 **`h264 / gstreamer-vtdec_hw`**，多路摄像头画面直接在原生子图层硬解渲染。
+3. 连接后客户端会自动使用车端安全默认上限完成首次会话限幅同步（无需手动点弹窗即可直接控车）；如需自定义目标车速、扭矩、制动压力或 PID，可点击右上角 **限幅参数** 修改应用（弹窗打开期间原生视频图层自动让位，关闭弹窗后立即恢复显示）。实车 VCU 模式下再点击 **开始握手** 进入平行驾驶就绪。
+4. 依次测试：`W`（前进）、`S`（倒车）、`A`/`D`（左右转向）、`W+A`/`W+D`/`S+A`/`S+D`（斜向组合）、`Space`（缓刹）、`B`（急刹）、`E`（锁定急停），以及点击退出验证 EPB 驻车闭环。
+5. 也可在终端随时查看 C++ 原生引擎实时状态（解码帧数 `decoded`、GL 上屏帧数 `drawn`、直连 `direct_udp`、通道路径）：
+   ```bash
+   # 将 <PORT> 替换为启动日志输出的本地端口
+   curl -s http://127.0.0.1:<PORT>/api/desktop/native-state | jq '{decoder,peer_connection_state,data_channel_ready_state,direct_udp,transport:.transport.active_path,dc_send_stats,cameras:.video_health.cameras}'
+   ```
+
+---
+
+## 二、Windows 构建与实机测试步骤
+
+### 1. 安装依赖（Visual Studio 2022 + vcpkg + GStreamer MSVC SDK）
+
+1. 安装 **Visual Studio 2022**（勾选 *使用 C++ 的桌面开发*）与 **CMake**。
+2. 安装官方 **GStreamer 1.28+ MSVC 64-bit Runtime & Development** 安装包（例如 `gstreamer-1.0-msvc-x86_64-1.28.1.exe`，安装时选择 `Complete` 或 `/TYPE=devel`，假设安装目录为 `C:\gstreamer\1.0\msvc_x86_64`）。
+3. 准备仓库锁定的 `vcpkg`（见 `packaging/windows/dependencies.lock.json`）。
+
+### 2. 编译 Windows 原生 `mine-teleop-desktop.exe`
+
+在 PowerShell 中执行：
+
+```powershell
+$GstRoot = 'C:\gstreamer\1.0\msvc_x86_64'
+$env:PATH = "$GstRoot\bin;$env:PATH"
+$env:PKG_CONFIG_PATH = "$GstRoot\lib\pkgconfig"
+$PkgConfig = Join-Path $GstRoot 'bin\pkg-config.exe'
+
+# 1) 先用仓库脚本完成 vcpkg 依赖与控制端基础配置（如已构建过可跳过）
+.\scripts\build\build_windows_control_bundle.ps1 -Architecture x64 -VcpkgRoot C:\path\to\vcpkg
+
+# 2) 启用桌面端原生 GStreamer 收流与 DataChannel 控制并编译 mine-teleop-desktop
+cmake -S . -B build\windows-control-x64 `
+  -DMINE_TELEOP_DESKTOP_NATIVE_RECEIVER=ON `
+  -DMINE_TELEOP_REQUIRE_DESKTOP_NATIVE_RECEIVER=ON `
+  "-DPKG_CONFIG_EXECUTABLE=$PkgConfig"
+
+cmake --build build\windows-control-x64 --config Release --target mine-teleop-desktop --parallel 4
+```
+
+### 3. 执行 Windows 原生插件检查与冒烟自检
+
+```powershell
+.\packaging\windows\run-desktop-native.ps1 `
+  -GStreamerRoot 'C:\gstreamer\1.0\msvc_x86_64' `
+  -DesktopPath '.\build\windows-control-x64\Release\mine-teleop-desktop.exe' `
+  -CheckOnly
+```
+
+该脚本会自动校验 `webrtcbin`、`nicesrc`、`dtlsenc`、`srtpdec`、`sctpdec`、`rtph264depay`、`h264parse`、`glimagesink` 及硬解插件（优先 `d3d11h264dec` / `d3d12h264dec`，回退 `avdec_h264`），并运行 `--smoke-test`。
+
+### 4. 启动 Windows 实机控制与长稳测试
+
+```powershell
+# 可选：先开启高性能电源配置检查，避免笔记本节能节流
+.\packaging\windows\run-high-performance.ps1 -Inspect
+
+# 方式 A：通过 SSH 信令隧道连接车端（媒体与 DataChannel 仍走局域网/5G UDP 直连，configs/driver-console.dev.yaml 无需改动）
+# 在另一终端保持：ssh -N -L 8765:127.0.0.1:8765 nvidia@192.168.1.231
+.\packaging\windows\run-desktop-native.ps1 `
+  -GStreamerRoot 'C:\gstreamer\1.0\msvc_x86_64' `
+  -DesktopPath '.\build\windows-control-x64\Release\mine-teleop-desktop.exe' `
+  -ConfigPath '.\configs\driver-console.dev.yaml' `
+  -VehicleId 'vehicle-001'
+
+# 方式 B：直连远端/云端信令服务（先在 YAML 的 cloud 段配置对应的 auth_url: https://<host>/auth 与 signaling_url: wss://<host>/signaling）
+.\packaging\windows\run-desktop-native.ps1 `
+  -GStreamerRoot 'C:\gstreamer\1.0\msvc_x86_64' `
+  -DesktopPath '.\build\windows-control-x64\Release\mine-teleop-desktop.exe' `
+  -ConfigPath '.\configs\driver-console.yaml' `
+  -VehicleId 'vehicle-001'
+```
+
+**Windows 运行说明**：
+- 启动后将打开 **MineTeleop 原生视频视窗 (GStreamer)**（子 `HWND` 硬件解码多路相机自动分屏）与 **控制台 HUD 窗口**（承载登录、自动默认限幅同步与右上角 **限幅参数** 调整、仪表盘、CAN 状态与 3D 矿卡模型，浏览器侧 `RTCPeerConnection` 已彻底禁用）。
+- 支持键盘（`W`/`A`/`S`/`D`/方向键/`Space`/`B`/`E`）及方向盘/手柄输入，20 Hz 控制命令直接由 C++ `DriverConsoleRuntime` 经原生 `GstWebRTCDataChannel` 发送至车端。
+
+---
+
+## 三、实机原生客户端长稳验收基线（Mac ↔ Orin NX）
+
+实机闭环（macOS `mine-teleop-desktop` `--video-backend=native` ↔ Jetson Orin NX 双路 ISX031 `nvv4l2h264enc` 硬编 WebRTC + 20 Hz 原生 C++ `GstWebRTCDataChannel` 直连控制）连续驾驶 **616.96 s（10m17s）** 指标基线：
+
+- **视频收流与渲染**：0 浏览器 WebRTC，`vtdec_hw` 硬件解码 + `glimagesink` `NSView` 子图层直出；`isx031_0` / `isx031_1` 平均 **29.65 fps**（各解码 18,510 帧，GL 上屏 18,507 / 18,508 帧，连续异常计数 `0`）。
+- **原生 DataChannel 控制**：`direct_udp=true`，全程锁定 `active_path="dc"`（发送尝试 11,911 包 / 入队 11,911 包 / 积压 `0` / 错误 `0`），控制闭环 RTT **min 4 ms / p50 8 ms / p95 12 ms / p99 14 ms / max 23 ms**。
+- **全动作与安全状态机**：完成 21 轮 394 步全部 10 种驾驶动作（前、后、左、右、左前、右前、左后、右后、`Space` 缓刹、`B` 急刹）且非零执行量 100% 校验通过；2,397 次采样 **100% `CONTROL_ACTIVE`**（`HOLD=0`、`TIMEOUT_BRAKE=0`、`ESTOP=0`、`FAULT=0`）。

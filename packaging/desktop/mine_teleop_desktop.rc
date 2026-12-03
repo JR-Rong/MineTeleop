@@ -1,0 +1,26 @@
+#include "resource.h"
+
+IDI_MINETELEOP_ICON ICON "MineTeleop.ico"
+
+1 VERSIONINFO
+FILEVERSION 0,2,0,0
+PRODUCTVERSION 0,2,0,0
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "MineTeleop"
+      VALUE "FileDescription", "MineTeleop Native Operator Console"
+      VALUE "FileVersion", "0.2.0.0"
+      VALUE "InternalName", "MineTeleop"
+      VALUE "OriginalFilename", "MineTeleop.exe"
+      VALUE "ProductName", "MineTeleop Console"
+      VALUE "ProductVersion", "0.2.0.0"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0409, 1200
+  END
+END
