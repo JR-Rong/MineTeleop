@@ -54,9 +54,11 @@ class ControlTransportSender {
   [[nodiscard]] const std::string& attempt() const { return stamp_.media_attempt; }
   [[nodiscard]] std::uint64_t revision() const { return revision_; }
 
-  void begin(ControlPath path, std::string attempt, std::int64_t now, int recovery_timeout_ms) {
+  void begin(ControlPath path, std::string attempt, std::int64_t now, int recovery_timeout_ms,
+             std::string_view reason = {}) {
     if (path == ControlPath::Wss && stamp_.path == ControlPath::DataChannel) {
       failed_trials_ = std::min(failed_trials_ + 1, kMaxTrialsPerAttempt);
+      if (!reason.empty()) last_fallback_reason_ = std::string(reason);
     }
     // A timed-out selection may already have committed at the vehicle. Try
     // retiring that epoch; an authenticated conflict result reconciles below.
@@ -131,12 +133,21 @@ class ControlTransportSender {
 
   // This only withdraws motion and requests a fenced WSS fallback. No queued
   // DC command can become ordinary WSS traffic by relabelling its epoch.
-  bool observe(bool dc_ready, std::string_view attempt, std::int64_t now, int timeout_ms) {
-    if (path() == ControlPath::DataChannel && ((!dc_ready || stamp_.media_attempt != attempt) ||
-        (last_dc_result_ms_ >= 0 && now - last_dc_result_ms_ > NativeControlAckRecovery::kStallMs) ||
-        (holding_motion() && now >= deadline_))) {
-      begin(ControlPath::Wss, {}, now, timeout_ms);
-      return true;
+  bool observe(bool dc_ready, std::string_view attempt, std::int64_t now, int timeout_ms,
+               std::string_view not_ready_detail = {}) {
+    if (path() == ControlPath::DataChannel) {
+      std::string detail_why;
+      if (!dc_ready) {
+        detail_why = not_ready_detail.empty() ? "dc_not_ready" : ("dc_not_ready:" + std::string(not_ready_detail));
+      }
+      const char* why = !dc_ready ? detail_why.c_str()
+          : (stamp_.media_attempt != attempt ? "media_attempt_changed"
+          : ((last_dc_result_ms_ >= 0 && now - last_dc_result_ms_ > NativeControlAckRecovery::kStallMs) ? "dc_result_stall"
+          : ((holding_motion() && now >= deadline_) ? "holding_deadline" : nullptr)));
+      if (why != nullptr) {
+        begin(ControlPath::Wss, {}, now, timeout_ms, why);
+        return true;
+      }
     }
     return false;
   }
@@ -247,6 +258,7 @@ class ControlTransportSender {
         {"path", control_path_name(path())}, {"media_attempt", attempt()}, {"selecting", selecting_},
         {"qualifying", qualifying_}, {"dc_path_is_p2p", dc_is_p2p_}, {"revision", revision_}, {"retained_sends", sent_.size()},
         {"failed_dc_trials", failed_trials_}, {"dc_trial_limit", kMaxTrialsPerAttempt},
+        {"last_fallback_reason", last_fallback_reason_},
         {"mock_idle_reprobe_used", mock_idle_reprobe_used_},
         {"next_dc_trial_monotonic_ms", next_trial_ms_},
         {"wss_result_mean_ms", wss_.mean() ? Json(*wss_.mean()) : Json(nullptr)},
@@ -306,6 +318,7 @@ class ControlTransportSender {
   std::uint64_t remote_epoch_{0}, revision_{0}, last_result_seq_{0};
   std::int64_t deadline_{0}, last_dc_result_ms_{-1}, first_wss_sent_ms_{-1}, next_trial_ms_{0}, last_wss_result_ms_{-1}, last_wss_result_age_ms_{0};
   std::string trial_attempt_;
+  std::string last_fallback_reason_;
   std::deque<Sent> sent_;
   Health wss_, dc_;
   std::optional<double> baseline_wss_ms_;

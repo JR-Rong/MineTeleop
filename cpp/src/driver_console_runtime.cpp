@@ -843,7 +843,28 @@ Json DriverConsoleRuntime::control_transport_bridge(const Json& input, const Htt
   if (input.contains("vehicle_statuses")) {
     const auto& statuses = input.at("vehicle_statuses");
     if (!statuses.is_array() || statuses.size() > 4) throw std::invalid_argument("feedback status batch exceeds four kinds");
-    std::vector<Json> ordered(statuses.begin(), statuses.end());
+    const Json* raw_statuses = nullptr;
+    if (input.contains("vehicle_statuses_raw")) {
+      raw_statuses = &input.at("vehicle_statuses_raw");
+      if (!raw_statuses->is_array() || raw_statuses->size() != statuses.size())
+        throw std::invalid_argument("feedback raw status batch size mismatch");
+    }
+    std::vector<Json> ordered;
+    ordered.reserve(statuses.size());
+    for (std::size_t index = 0; index < statuses.size(); ++index) {
+      if (raw_statuses && (*raw_statuses)[index].is_string()) {
+        const auto& raw = (*raw_statuses)[index].get_ref<const std::string&>();
+        if (raw.size() > 64 * 1024) throw std::invalid_argument("feedback status wire payload too large");
+        Json parsed = Json::parse(raw, nullptr, false);
+        // JavaScript JSON.parse/stringify coerces whole-number floats (0.0 -> 0),
+        // breaking C++ dump() MAC verification unless exact wire tokens survive.
+        if (!parsed.is_discarded() && parsed == statuses[index]) {
+          ordered.push_back(std::move(parsed));
+          continue;
+        }
+      }
+      ordered.push_back(statuses[index]);
+    }
     std::sort(ordered.begin(), ordered.end(), [](const Json& left, const Json& right) {
       return detail::ControlTransportStamp::uint(left.at("status"), "control_status_seq") <
           detail::ControlTransportStamp::uint(right.at("status"), "control_status_seq"); });
@@ -1377,7 +1398,17 @@ bool DriverConsoleRuntime::send_native_control_sample(std::stop_token stop) {
       if (!direct_continuation && control_signaling_ack_recovery_.waiting() &&
           control_transport_sender_.path() == detail::ControlPath::DataChannel)
         select_control_wss_locked(monotonic_ms, recovery_timeout_ms);
-      if (control_transport_sender_.observe(dc_ready, current_media_attempt, monotonic_ms, recovery_timeout_ms))
+      std::string dc_not_ready_detail;
+      if (!dc_ready) {
+        if (!vehicle_transport_capable) dc_not_ready_detail = "veh_incapable";
+        else if (!control_transport_cloud_capable_) dc_not_ready_detail = "cloud_incapable";
+        else if (!control_transport_dc_ready_) dc_not_ready_detail = "bridge_dc_false";
+        else if (control_transport_bridge_attempt_ != current_media_attempt) dc_not_ready_detail = "attempt_mismatch";
+        else if (control_transport_bridge_owner_ != sample.owner_ui_instance_id) dc_not_ready_detail = "owner_mismatch";
+        else if (control_transport_bridge_ui_epoch_ != sample.ui_control_epoch) dc_not_ready_detail = "ui_epoch_mismatch";
+        else dc_not_ready_detail = "bridge_lease_expired";
+      }
+      if (control_transport_sender_.observe(dc_ready, current_media_attempt, monotonic_ms, recovery_timeout_ms, dc_not_ready_detail))
         retire_control_dc_locked();
       control_transport_sender_.observe_wss_upgrade_idle(sample,
           dc_ready && !control_signaling_ack_recovery_.waiting() &&

@@ -477,6 +477,19 @@ test('production scheduler cancels stale in-flight requests in both lanes before
     resolveLate({enabled:true,frame:{seq:99}});await Promise.resolve();
   }
 });
+test('feedback status receive preserves raw wire JSON for whole-number C++ float MAC verification',async()=>{
+  const f=fixture();f.setReply(()=>({protocol:api.protocol,enabled:true,transport:{epoch:1,path:'dc',revision:1},feedback_transport:feedbackStamp(1)}));await f.courier.tick();
+  const status=feedbackStatus(1,2,'vehicle_telemetry');
+  status.status.speed_mps=0;status.status.brake_feedback=1;
+  const rawWire='{"event":"vehicle_control_status","protocol":"native-control-transport-v1","session_id":"s","feedback_transport":'+
+    JSON.stringify(feedbackStamp(1))+',"status":{"event":"vehicle_telemetry","control_status_seq":2,"speed_mps":0.0,"brake_feedback":1.0}}';
+  assert.equal(f.courier.receive(status,rawWire),true);
+  await f.courier.tick();
+  assert.deepEqual(f.requests[1].body.vehicle_statuses_raw,[rawWire]);
+  assert.equal(f.courier.receive(feedbackStatus(1,3,'vcu_handshake_status'),'x'.repeat(65*1024)),true);
+  await f.courier.tick();
+  assert.equal(f.requests[2].body.vehicle_statuses_raw,undefined);
+});
 (async()=>{
   const selected=process.argv.includes('--r5-only')?cases.filter(value=>value.name.startsWith('R5 ')):cases;
   for(const {name,action} of selected){await action();console.log('PASS '+name)}

@@ -63,8 +63,8 @@
         if (Number(channel.bufferedAmount) !== 0) return {reason:'channel_buffer_not_empty'};
         channel.send(bytes); return true;
       },
-      onBoundary:() => emit({type:'boundary',scope:key(scope('control'))}),
-      onStatus:value => emit({type:'status',scope:key(scope('control')),value}),
+      onBoundary:() => emit({type:'boundary',scope:key(scope('control')),negotiated:control.negotiated(),path:control.activePath(),epoch:control.epoch(),feedback:control.feedback()}),
+      onStatus:value => emit({type:'status',scope:key(scope('control')),negotiated:control.negotiated(),path:control.activePath(),epoch:control.epoch(),feedback:control.feedback(),value}),
       onTrace:trace,onPending:current => controlScheduler.request(current),
     });
     const emergency = transport.createEmergencyCourier({
@@ -94,7 +94,7 @@
         if (message.event === 'vehicle_control_result') {
           if (message.emergency_stop) emergency.receive(message);
           control.receive(message);
-        } else if (message.event === 'vehicle_control_status') control.receive(message);
+        } else if (message.event === 'vehicle_control_status') control.receive(message, data);
         else emit({type:'message',data});
       } catch (_) { emit({type:'error',lane:'channel',message:'Invalid control channel message'}); }
     }
@@ -181,7 +181,7 @@
       legacyControl = transport.createCourier({...options,scope:() => actor ? null : options.scope()});
       return Object.freeze({
         tick:() => actor ? undefined : legacyControl.tick(),
-        receive:value => actor ? false : legacyControl.receive(value),
+        receive:(value,raw) => actor ? false : legacyControl.receive(value,raw),
         cancelStaleRequest:() => actor ? publish() : legacyControl.cancelStaleRequest(),
         negotiated:() => actor ? view.negotiated : legacyControl.negotiated(),
         activePath:() => actor ? view.path : legacyControl.activePath(),
@@ -253,8 +253,13 @@
               facade.bufferedAmount = message.buffered;
             }
             worker.postMessage({type:'view_ack',owner});
-          } else if (message.type === 'boundary' && message.scope === scopeKey(controlOptions?.scope())) controlOptions?.onBoundary();
-          else if (message.type === 'status' && message.scope === scopeKey(controlOptions?.scope())) controlOptions?.onStatus?.(message.value);
+          } else if (message.type === 'boundary' && message.scope === scopeKey(controlOptions?.scope())) {
+            if (message.feedback) view = {negotiated:message.negotiated,path:message.path,epoch:message.epoch,feedback:message.feedback};
+            controlOptions?.onBoundary();
+          } else if (message.type === 'status' && message.scope === scopeKey(controlOptions?.scope())) {
+            if (message.feedback) view = {negotiated:message.negotiated,path:message.path,epoch:message.epoch,feedback:message.feedback};
+            controlOptions?.onStatus?.(message.value);
+          }
           else if (message.type === 'confirmation' && message.scope === scopeKey(emergencyOptions?.scope())) emergencyOptions?.onConfirmation?.(message.seq);
         };
         worker.onerror = () => {

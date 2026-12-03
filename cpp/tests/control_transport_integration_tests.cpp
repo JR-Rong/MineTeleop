@@ -1006,7 +1006,33 @@ void actual_feedback_selection_is_independent_and_rejects_retired_statuses() {
   const auto batch = fixture.driver->control_transport_bridge(request);
   expect(batch.at("statuses").size() == 2 && batch.at("statuses").front().at("control_status_seq") == 4 &&
       batch.at("statuses").back().at("control_status_seq") == 5, "four-kind batch advanced global watermark before ordering snapshots");
-  fixture.feedback_status_sequence = 5;
+  // Simulate V8 JSON.parse + JSON.stringify coercing whole-number doubles (0.0 -> 0, 1.0 -> 1)
+  // on DataChannel vehicle_telemetry while vehicle_statuses_raw preserves the signed C++ wire string.
+  Json float_status = {{"event", "vehicle_control_status"}, {"protocol", kControlTransportCapability},
+      {"session_id", fixture.session}, {"vehicle_id", fixture.vehicle_name}, {"driver_id", "transport-driver"},
+      {"feedback_transport", fixture.feedback_fence.state()},
+      {"status", {{"event", "vehicle_telemetry"}, {"session_id", fixture.session},
+          {"vehicle_id", fixture.vehicle_name}, {"driver_id", "transport-driver"},
+          {"control_status_seq", 6}, {"speed_mps", 0.0}, {"brake_feedback", 1.0}}}};
+  float_status["vehicle_mac"] = transport_message_mac(float_status, fixture.signing_key, true);
+  const std::string float_wire = float_status.dump();
+  Json v8_coerced = float_status;
+  v8_coerced["status"]["speed_mps"] = 0;
+  v8_coerced["status"]["brake_feedback"] = 1;
+  request = fixture.scope(true);
+  request["vehicle_statuses"] = Json::array({v8_coerced});
+  expect(fixture.driver->control_transport_bridge(request).at("statuses").empty(),
+      "coerced integer JSON unexpectedly passed float MAC without raw wire string");
+  Json mismatched_raw = float_status;
+  mismatched_raw["status"]["speed_mps"] = 2.5;
+  request["vehicle_statuses_raw"] = Json::array({mismatched_raw.dump()});
+  expect(fixture.driver->control_transport_bridge(request).at("statuses").empty(),
+      "mismatched raw wire string bypassed equality guard");
+  request["vehicle_statuses_raw"] = Json::array({float_wire});
+  const auto preserved = fixture.driver->control_transport_bridge(request);
+  expect(preserved.at("statuses").size() == 1 && preserved.at("statuses").front().at("control_status_seq") == 6,
+      "raw wire JSON preservation failed to authenticate whole-number float telemetry over DC");
+  fixture.feedback_status_sequence = 6;
   // Old epoch high seq traverses the actual cloud cache/socket as well.
   fixture.vehicle_socket.send_json(fixture.feedback_status(std::numeric_limits<std::uint64_t>::max(), old_feedback));
   fixture.drop_dc_feedback = true; ready = false; deadline = steady() + 3000;
@@ -1028,7 +1054,8 @@ void actual_feedback_selection_is_independent_and_rejects_retired_statuses() {
   fixture.vehicle_socket.send_json(fixture.feedback_status(++fixture.feedback_status_sequence, fixture.feedback_fence.state()));
   deadline = steady() + 1500;
   while (steady() < deadline && fixture.received_statuses.empty()) fixture.pump(true);
-  expect(fixture.received_statuses.size() == 1 && fixture.received_statuses.front().at("control_status_seq") == 6,
+  expect(fixture.received_statuses.size() == 1 &&
+      fixture.received_statuses.front().at("control_status_seq") == fixture.feedback_status_sequence,
       "retired high sequence poisoned actual cloud WSS status cache/socket watermark: received=" +
           Json(fixture.received_statuses).dump() + ", feedback=" + fixture.feedback_fence.state().dump());
 }
