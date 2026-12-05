@@ -97,10 +97,21 @@ void test_host_console_3d_assets_and_native_bridge_sync() {
   HttpClient http(std::chrono::milliseconds(2000));
   const auto root = http.get(host.url());
   expect(root.status == 200, "root console page did not return HTTP 200");
+  const auto prebridge_pos = root.body.find("/api/desktop/prebridge.js");
+  const auto actor_pos = root.body.find("MineTeleopControlWorker.create");
   expect(
       root.body.find("/api/desktop/bridge.js") != std::string::npos &&
+          prebridge_pos != std::string::npos &&
+          actor_pos != std::string::npos &&
+          prebridge_pos < actor_pos &&
           root.body.find("__MINE_TELEOP_DESKTOP_CAPS__") != std::string::npos,
-      "desktop bridge script or boot capabilities were not injected into console page");
+      "desktop prebridge/bridge script or boot capabilities were not injected in order");
+  const auto prebridge_js = http.get(host.origin() + "/api/desktop/prebridge.js");
+  expect(
+      prebridge_js.status == 200 &&
+          prebridge_js.body.find("createTickScheduler") != std::string::npos &&
+          prebridge_js.body.find("__mineTeleopNativeTransportState") != std::string::npos,
+      "prebridge.js did not expose native courier/scheduler overrides");
 
   const auto bridge_js = http.get(host.origin() + "/api/desktop/bridge.js");
   expect(bridge_js.status == 200, "bridge.js endpoint did not return HTTP 200");

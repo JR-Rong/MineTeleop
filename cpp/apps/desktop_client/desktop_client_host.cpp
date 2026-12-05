@@ -242,7 +242,8 @@ R"JS(
     }
     window.webkitRTCPeerConnection = undefined;
 
-    let nativeTransportView = { negotiated: false, path: 'none', epoch: 0, revision: 0, selecting: false, qualifying: false, feedback: {} };
+    let nativeTransportView = window.__mineTeleopNativeTransportState || { negotiated: false, path: 'none', epoch: 0, revision: 0, selecting: false, qualifying: false, feedback: {} };
+    window.__mineTeleopNativeTransportState = nativeTransportView;
     let nativeVideoHealth = {
       ready: false,
       sample_healthy: false,
@@ -265,6 +266,13 @@ R"JS(
     }
     if (typeof collectMetrics === 'function') {
       collectMetrics = async function() {};
+    }
+    if (typeof refreshVehicles === 'function') {
+      const origRefreshVehicles = refreshVehicles;
+      refreshVehicles = async function() {
+        if (polling && nativeTransportView.negotiated) return;
+        return origRefreshVehicles();
+      };
     }
     if (typeof controlTransportActor !== 'undefined' && controlTransportActor) {
       try { controlTransportActor.retire(); } catch (_) {}
@@ -318,6 +326,7 @@ R"JS(
       closeRealtimeSession = function() {
         const gen = origClose();
         nativeTransportView = { negotiated: false, path: 'none', epoch: 0, revision: 0, selecting: false, qualifying: false, feedback: {} };
+        window.__mineTeleopNativeTransportState = nativeTransportView;
         nativeVideoHealth = {
           ready: false,
           sample_healthy: false,
@@ -461,6 +470,7 @@ R"JS(
                 qualifying: Boolean(ns.transport.qualifying),
                 feedback: ns.transport.feedback || nativeTransportView.feedback || {}
               };
+              window.__mineTeleopNativeTransportState = nativeTransportView;
               if (Number.isSafeInteger(nextRev) && nextRev > nativeTransportRevision) {
                 nativeTransportRevision = nextRev;
                 boundaryTriggered = true;
@@ -476,6 +486,7 @@ R"JS(
                 if (seq > nativeEventCursor) nativeEventCursor = seq;
                 if (item.feedback && typeof item.feedback === 'object') {
                   nativeTransportView = { ...nativeTransportView, feedback: item.feedback };
+                  window.__mineTeleopNativeTransportState = nativeTransportView;
                 }
                 if (item.message && typeof item.message === 'object') {
                   applyVehicleControlMessage(item.message, Boolean(item.feedback_verified));
@@ -483,6 +494,7 @@ R"JS(
               }
               if (ns.transport && ns.transport.feedback) {
                 nativeTransportView = { ...nativeTransportView, feedback: ns.transport.feedback };
+                window.__mineTeleopNativeTransportState = nativeTransportView;
               }
             }
 
@@ -549,6 +561,62 @@ R"JS(
 })();
 )JS",
 };
+
+constexpr std::string_view kDesktopPrebridgeJs = R"JS(
+(() => {
+  const bootCaps = window.__MINE_TELEOP_DESKTOP_CAPS__ || {};
+  if (bootCaps.video_backend !== 'native' || bootCaps.native_receiver_compiled !== true) return;
+  window.__mineTeleopNativeTransportState = {
+    negotiated: false,
+    path: 'none',
+    epoch: 0,
+    revision: 0,
+    selecting: false,
+    qualifying: false,
+    feedback: {}
+  };
+  const noopScheduler = Object.freeze({
+    request: function() {},
+    tick: function() {}
+  });
+  if (typeof window.MineTeleopControlTransport === 'object' && window.MineTeleopControlTransport) {
+    window.MineTeleopControlTransport = Object.freeze(Object.assign(
+      {},
+      window.MineTeleopControlTransport,
+      { createTickScheduler: function() { return noopScheduler; } }
+    ));
+  }
+  const nativeCourier = Object.freeze({
+    tick: async function() {},
+    receive: function() { return false; },
+    cancelStaleRequest: function() {},
+    negotiated: function() { return Boolean(window.__mineTeleopNativeTransportState.negotiated); },
+    activePath: function() { return String(window.__mineTeleopNativeTransportState.path || 'none'); },
+    epoch: function() { return Number(window.__mineTeleopNativeTransportState.epoch || 0); },
+    feedback: function() { return window.__mineTeleopNativeTransportState.feedback || {}; }
+  });
+  const nativeEmergencyCourier = Object.freeze({
+    tick: async function() {},
+    receive: function() { return false; },
+    cancelStaleRequest: function() {}
+  });
+  window.MineTeleopControlWorker = Object.freeze({
+    create: function() {
+      return Object.freeze({
+        adopt: function(raw) { return raw; },
+        createCourier: function() { return nativeCourier; },
+        createEmergencyCourier: function() { return nativeEmergencyCourier; },
+        retire: function() {}
+      });
+    },
+    workerMain: function() {}
+  });
+})();
+)JS";
+
+std::string desktop_prebridge_javascript() {
+  return std::string(kDesktopPrebridgeJs);
+}
 
 std::string desktop_bridge_javascript() {
   std::string out;
@@ -753,6 +821,16 @@ void configure_desktop_runtime_environment(const std::filesystem::path& exe_path
       unset_env_var(proxy_var);
     }
   }
+#if defined(_WIN32)
+  if (env_value("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").empty()) {
+    set_env_var(
+        "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+        "--disable-background-timer-throttling "
+        "--disable-renderer-backgrounding "
+        "--disable-backgrounding-occluded-windows "
+        "--disable-features=CalculateNativeWinOcclusion");
+  }
+#endif
 
   if (!env_value("GST_PLUGIN_PATH_1_0").empty() || !env_value("GST_PLUGIN_PATH").empty()) {
     return;
@@ -2307,6 +2385,12 @@ void DesktopClientHost::update_video_layout(
 }
 
 ServerResponse DesktopClientHost::handle_http(const HttpRequest& request) {
+  if (request.method == "GET" && request.path == "/api/desktop/prebridge.js") {
+    auto response = ServerResponse::text(
+        200, desktop_prebridge_javascript(), "text/javascript; charset=utf-8");
+    response.headers.emplace_back("Cache-Control", "no-store");
+    return response;
+  }
   if (request.method == "GET" && request.path == "/api/desktop/bridge.js") {
     auto response = ServerResponse::text(
         200, desktop_bridge_javascript(), "text/javascript; charset=utf-8");
@@ -2535,10 +2619,19 @@ ServerResponse DesktopClientHost::handle_http(const HttpRequest& request) {
 #endif
 
   if (request.method == "GET" && request.path == "/" && response.status == 200) {
+    const std::string caps_json = capabilities_json().dump();
+    constexpr std::string_view inline_script_boundary = "</script><script>";
+    if (const auto pre_pos = response.body.find(inline_script_boundary);
+        pre_pos != std::string::npos) {
+      const std::string pre_injected =
+          "</script><script>window.__MINE_TELEOP_DESKTOP_CAPS__=" + caps_json +
+          ";</script><script src=\"/api/desktop/prebridge.js\"></script><script>";
+      response.body.replace(pre_pos, inline_script_boundary.size(), pre_injected);
+    }
     constexpr std::string_view closing_body = "</body>";
     const std::string injected =
-        "<script>window.__MINE_TELEOP_DESKTOP_CAPS__=" + capabilities_json().dump() +
-        ";</script><script src=\"/api/desktop/bridge.js\"></script></body>";
+        "<script>window.__MINE_TELEOP_DESKTOP_CAPS__=window.__MINE_TELEOP_DESKTOP_CAPS__||" +
+        caps_json + ";</script><script src=\"/api/desktop/bridge.js\"></script></body>";
     if (const auto pos = response.body.rfind(closing_body); pos != std::string::npos) {
       response.body.replace(pos, closing_body.size(), injected);
     } else {
