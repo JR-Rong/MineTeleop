@@ -307,18 +307,52 @@ if(MINE_TELEOP_BUILD_CONTROL_CLIENT)
     mine_teleop_enable_warnings(mine-teleop-desktop)
     install(TARGETS mine-teleop-desktop RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
   elseif(WIN32)
+    set(MINE_TELEOP_WEBVIEW2_VERSION "1.0.2903.40")
+    set(MINE_TELEOP_WEBVIEW2_DIR "${CMAKE_BINARY_DIR}/_deps/webview2-${MINE_TELEOP_WEBVIEW2_VERSION}")
+    set(MINE_TELEOP_WEBVIEW2_NUPKG "${CMAKE_BINARY_DIR}/_deps/Microsoft.Web.WebView2.${MINE_TELEOP_WEBVIEW2_VERSION}.nupkg")
+    if(NOT EXISTS "${MINE_TELEOP_WEBVIEW2_DIR}/build/native/include/WebView2.h")
+      file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/_deps")
+      file(DOWNLOAD
+        "https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/${MINE_TELEOP_WEBVIEW2_VERSION}"
+        "${MINE_TELEOP_WEBVIEW2_NUPKG}"
+        EXPECTED_HASH SHA256=ef128016dd1e51c59178c827ed5b8aa3322c57afa8675d930f8109505542ad74
+        TLS_VERIFY ON
+      )
+      file(ARCHIVE_EXTRACT
+        INPUT "${MINE_TELEOP_WEBVIEW2_NUPKG}"
+        DESTINATION "${MINE_TELEOP_WEBVIEW2_DIR}"
+      )
+    endif()
+    if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+      set(MINE_TELEOP_WEBVIEW2_ARCH "x64")
+    else()
+      set(MINE_TELEOP_WEBVIEW2_ARCH "x86")
+    endif()
     add_executable(
       mine-teleop-desktop
       WIN32
       cpp/apps/desktop_client/desktop_client_win32.cpp
       packaging/desktop/mine_teleop_desktop.rc
     )
+    target_include_directories(mine-teleop-desktop
+      PRIVATE
+        "${MINE_TELEOP_WEBVIEW2_DIR}/build/native/include"
+    )
     target_link_libraries(mine-teleop-desktop
       PRIVATE
         mine_teleop_desktop_host
+        "${MINE_TELEOP_WEBVIEW2_DIR}/build/native/${MINE_TELEOP_WEBVIEW2_ARCH}/WebView2Loader.dll.lib"
+        ole32
+        dwmapi
         user32
         gdi32
         shell32
+    )
+    add_custom_command(
+      TARGET mine-teleop-desktop POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${MINE_TELEOP_WEBVIEW2_DIR}/build/native/${MINE_TELEOP_WEBVIEW2_ARCH}/WebView2Loader.dll"
+        "$<TARGET_FILE_DIR:mine-teleop-desktop>/WebView2Loader.dll"
     )
     if(MSVC)
       target_compile_options(mine-teleop-desktop PRIVATE /utf-8)
@@ -326,6 +360,10 @@ if(MINE_TELEOP_BUILD_CONTROL_CLIENT)
     mine_teleop_enable_warnings(mine-teleop-desktop)
     mine_teleop_copy_msvc_runtime(mine-teleop-desktop)
     install(TARGETS mine-teleop-desktop RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+    install(
+      FILES "${MINE_TELEOP_WEBVIEW2_DIR}/build/native/${MINE_TELEOP_WEBVIEW2_ARCH}/WebView2Loader.dll"
+      DESTINATION ${CMAKE_INSTALL_BINDIR}
+    )
   endif()
 endif()
 

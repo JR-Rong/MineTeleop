@@ -110,7 +110,11 @@ class DesktopClientHost {
   [[nodiscard]] const DesktopClientOptions& options() const noexcept { return options_; }
 
   void set_video_layout_callback(VideoLayoutCallback callback);
-  void update_video_layout(std::vector<DesktopVideoViewport> viewports);
+  void update_video_layout(
+      std::vector<DesktopVideoViewport> viewports,
+      double viewport_css_width = 0.0,
+      double viewport_css_height = 0.0);
+  [[nodiscard]] std::pair<double, double> viewport_css_size() const noexcept;
   void set_native_video_handles(std::vector<std::uintptr_t> handles);
   [[nodiscard]] std::vector<std::uintptr_t> native_video_handles() const;
   void set_automation_eval_handler(AutomationEvalHandler handler);
@@ -135,6 +139,8 @@ class DesktopClientHost {
 
   mutable std::mutex layout_mutex_;
   std::vector<DesktopVideoViewport> viewports_;
+  double viewport_css_width_{0.0};
+  double viewport_css_height_{0.0};
   std::vector<std::uintptr_t> native_video_handles_;
   std::uint64_t layout_revision_{0};
   VideoLayoutCallback layout_callback_;

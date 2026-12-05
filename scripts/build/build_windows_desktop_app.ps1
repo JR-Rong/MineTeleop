@@ -115,6 +115,9 @@ $BuiltExeDir = Split-Path -Parent $BuiltExe
 Get-ChildItem -Path $BuiltExeDir -Filter "*.dll" -File -ErrorAction SilentlyContinue | ForEach-Object {
   Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $OutputDir $_.Name) -Force
 }
+if (-not (Test-Path -LiteralPath (Join-Path $OutputDir "WebView2Loader.dll") -PathType Leaf)) {
+  throw "WebView2Loader.dll was not staged alongside MineTeleop.exe"
+}
 
 $PluginPatterns = @(
   "*app*", "*coreelements*", "*d3d11*", "*d3d12*", "*dtls*", "*libav*",

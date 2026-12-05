@@ -161,7 +161,7 @@ cmake --build build\windows-control-x64 --config Release --target mine-teleop-de
 ```
 
 **Windows 运行说明**：
-- 启动后将打开 **MineTeleop 原生视频视窗 (GStreamer)**（子 `HWND` 硬件解码多路相机自动分屏）与 **控制台 HUD 窗口**（承载登录、自动默认限幅同步与右上角 **限幅参数** 调整、仪表盘、CAN 状态与 3D 矿卡模型，浏览器侧 `RTCPeerConnection` 已彻底禁用）。
+- 启动后打开单窗口 **MineTeleop 遥控驾驶台**（底层内嵌 Microsoft Edge WebView2 渲染登录、自动默认限幅同步与右上角 **限幅参数** 调整、仪表盘、CAN 状态与 3D 矿卡模型，上层叠加 GStreamer 子 `HWND` 硬件解码画面并按 `#cameras` 视口像素级自动对齐，点击视频画面自动保持键盘驾驶焦点，浏览器侧 `RTCPeerConnection` 已彻底禁用）。
 - 支持键盘（`W`/`A`/`S`/`D`/方向键/`Space`/`B`/`E`）及方向盘/手柄输入，20 Hz 控制命令直接由 C++ `DriverConsoleRuntime` 经原生 `GstWebRTCDataChannel` 发送至车端。
 
 ---

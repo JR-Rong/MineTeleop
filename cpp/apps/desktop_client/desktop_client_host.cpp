@@ -91,7 +91,13 @@ R"JS(
   function publishLayout() {
     scheduled = false;
     const viewports = collectViewports();
-    const payload = JSON.stringify({ viewports });
+    const viewportWidth = Math.max(1, Math.round((window.innerWidth || document.documentElement.clientWidth || 1) * 100) / 100);
+    const viewportHeight = Math.max(1, Math.round((window.innerHeight || document.documentElement.clientHeight || 1) * 100) / 100);
+    const payload = JSON.stringify({
+      viewports,
+      viewport_width: viewportWidth,
+      viewport_height: viewportHeight
+    });
     if (payload === lastSignature) return;
     lastSignature = payload;
 
@@ -100,7 +106,9 @@ R"JS(
       try {
         window.webkit.messageHandlers.mineTeleopDesktop.postMessage({
           type: 'video_layout',
-          viewports
+          viewports,
+          viewport_width: viewportWidth,
+          viewport_height: viewportHeight
         });
       } catch (_) {}
     } else if (window.chrome && window.chrome.webview &&
@@ -108,7 +116,9 @@ R"JS(
       try {
         window.chrome.webview.postMessage({
           type: 'video_layout',
-          viewports
+          viewports,
+          viewport_width: viewportWidth,
+          viewport_height: viewportHeight
         });
       } catch (_) {}
     }
@@ -2213,6 +2223,8 @@ Json DesktopClientHost::video_layout_json() const {
       {"native_sublayer_active",
        effective_video_backend_ == DesktopVideoBackend::NativeSublayer},
       {"registered_native_handles", native_video_handles_.size()},
+      {"viewport_width", viewport_css_width_},
+      {"viewport_height", viewport_css_height_},
       {"viewports", std::move(items)},
   };
 }
@@ -2246,7 +2258,15 @@ void DesktopClientHost::set_automation_eval_handler(AutomationEvalHandler handle
   automation_eval_handler_ = std::move(handler);
 }
 
-void DesktopClientHost::update_video_layout(std::vector<DesktopVideoViewport> viewports) {
+std::pair<double, double> DesktopClientHost::viewport_css_size() const noexcept {
+  std::lock_guard lock(layout_mutex_);
+  return {viewport_css_width_, viewport_css_height_};
+}
+
+void DesktopClientHost::update_video_layout(
+    std::vector<DesktopVideoViewport> viewports,
+    double viewport_css_width,
+    double viewport_css_height) {
   if (viewports.size() > kMaxDesktopVideoViewports) {
     throw std::invalid_argument("too many video viewports");
   }
@@ -2256,6 +2276,14 @@ void DesktopClientHost::update_video_layout(std::vector<DesktopVideoViewport> vi
   {
     std::lock_guard lock(layout_mutex_);
     viewports_ = std::move(viewports);
+    if (std::isfinite(viewport_css_width) && viewport_css_width > 1.0 &&
+        viewport_css_width <= kMaxViewportCoordinate) {
+      viewport_css_width_ = viewport_css_width;
+    }
+    if (std::isfinite(viewport_css_height) && viewport_css_height > 1.0 &&
+        viewport_css_height <= kMaxViewportCoordinate) {
+      viewport_css_height_ = viewport_css_height;
+    }
     ++layout_revision_;
     callback_copy = layout_callback_;
   }
@@ -2332,7 +2360,13 @@ ServerResponse DesktopClientHost::handle_http(const HttpRequest& request) {
       for (const auto& item : raw_list) {
         parsed.push_back(DesktopVideoViewport::from_json(item));
       }
-      update_video_layout(std::move(parsed));
+      const double css_w = body.contains("viewport_width") && body.at("viewport_width").is_number()
+          ? body.at("viewport_width").get<double>()
+          : 0.0;
+      const double css_h = body.contains("viewport_height") && body.at("viewport_height").is_number()
+          ? body.at("viewport_height").get<double>()
+          : 0.0;
+      update_video_layout(std::move(parsed), css_w, css_h);
       return ServerResponse::json(200, video_layout_json());
     } catch (const std::exception& error) {
       return ServerResponse::json(400, {{"error", error.what()}});
