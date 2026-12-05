@@ -615,6 +615,7 @@ struct Window {
       const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
       if (now >= next_status) { cached_status = driver.status(true); next_status = now + 25ms; }
       const auto& status = cached_status;
+      const auto sync = status.value("time_sync", Json::object());
       const bool clock_ok = true;
       const bool direct_udp = channel->direct_udp(mock_local_ip, mock_peer_ip);
       const auto receive = [&]() -> std::optional<std::string> { return channel->pop(); };

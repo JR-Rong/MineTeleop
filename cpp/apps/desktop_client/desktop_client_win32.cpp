@@ -219,6 +219,9 @@ struct Win32DesktopWindowState {
   bool pending_native_active{false};
   double pending_css_width{0.0};
   double pending_css_height{0.0};
+  std::vector<RECT> applied_cutout_rects;
+  int applied_cutout_w{0};
+  int applied_cutout_h{0};
 
   std::mutex eval_mutex;
   std::deque<std::shared_ptr<AutomationEvalRequest>> eval_queue;
@@ -303,6 +306,8 @@ struct Win32DesktopWindowState {
         native_active && (host == nullptr || !host->options().headless_video);
 
     bool hid_any = false;
+    std::vector<RECT> visible_rects;
+    visible_rects.reserve(viewports.size());
     for (std::size_t i = 0; i < video_subviews.size(); ++i) {
       HWND hwnd = video_subviews[i];
       if (hwnd == nullptr) continue;
@@ -338,6 +343,7 @@ struct Win32DesktopWindowState {
         continue;
       }
 
+      visible_rects.push_back(RECT{x, y, right, bottom});
       SetWindowPos(
           hwnd,
           HWND_TOP,
@@ -349,6 +355,39 @@ struct Win32DesktopWindowState {
     }
 
     if (webview_container_hwnd != nullptr) {
+      const auto rects_equal = [](const std::vector<RECT>& a, const std::vector<RECT>& b) {
+        if (a.size() != b.size()) return false;
+        for (std::size_t i = 0; i < a.size(); ++i) {
+          if (a[i].left != b[i].left || a[i].top != b[i].top ||
+              a[i].right != b[i].right || a[i].bottom != b[i].bottom) {
+            return false;
+          }
+        }
+        return true;
+      };
+      if (applied_cutout_w != max_w || applied_cutout_h != max_h ||
+          !rects_equal(applied_cutout_rects, visible_rects)) {
+        applied_cutout_w = max_w;
+        applied_cutout_h = max_h;
+        applied_cutout_rects = visible_rects;
+        if (visible_rects.empty()) {
+          SetWindowRgn(webview_container_hwnd, nullptr, TRUE);
+        } else {
+          HRGN region = CreateRectRgn(0, 0, max_w, max_h);
+          if (region != nullptr) {
+            for (const auto& r : visible_rects) {
+              HRGN sub = CreateRectRgn(r.left, r.top, r.right, r.bottom);
+              if (sub != nullptr) {
+                CombineRgn(region, region, sub, RGN_DIFF);
+                DeleteObject(sub);
+              }
+            }
+            if (SetWindowRgn(webview_container_hwnd, region, TRUE) == 0) {
+              DeleteObject(region);
+            }
+          }
+        }
+      }
       SetWindowPos(
           webview_container_hwnd,
           HWND_BOTTOM,
@@ -724,7 +763,7 @@ LRESULT CALLBACK video_sublayer_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPA
     case WM_NCCREATE: {
       const auto* cs = reinterpret_cast<const CREATESTRUCTW*>(lparam);
       SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
-      return TRUE;
+      return DefWindowProcW(hwnd, msg, wparam, lparam);
     }
     case WM_MOUSEACTIVATE:
       if (state != nullptr) state->focus_webview();
@@ -750,7 +789,7 @@ LRESULT CALLBACK desktop_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpa
     case WM_NCCREATE: {
       const auto* cs = reinterpret_cast<const CREATESTRUCTW*>(lparam);
       SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
-      return TRUE;
+      return DefWindowProcW(hwnd, msg, wparam, lparam);
     }
     case WM_SIZE:
       if (state != nullptr) {

@@ -180,7 +180,7 @@ if (Test-Path -LiteralPath $Inspector -PathType Leaf) {
     $env:GST_PLUGIN_SCANNER = Join-Path $OutputDir "gst-plugin-scanner.exe"
   }
   try {
-    foreach ($elem in @("webrtcbin", "nicesrc", "dtlssrtpenc", "sctpenc", "rtph264depay", "h264parse", "avdec_h264", "glimagesink")) {
+    foreach ($elem in @("webrtcbin", "nicesrc", "dtlssrtpenc", "sctpenc", "rtph264depay", "h264parse", "avdec_h264", "d3d11upload", "d3d11videosink", "glimagesink")) {
       & $TempInspect $elem *> $null
       if ($LASTEXITCODE -ne 0) {
         throw "Bundled GStreamer plugin check failed for element: $elem"

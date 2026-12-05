@@ -569,6 +569,19 @@ struct Track {
     return draw(element, context, sample, owner.get());
   }
   static void release_draw_owner(gpointer data, GClosure*) { release_callback_owner<Track>(data); }
+  static GstPadProbeReturn display_sink(GstPad*, GstPadProbeInfo* info, gpointer data) {
+    auto& self = *static_cast<Track*>(data);
+    if (auto* buffer = GST_PAD_PROBE_INFO_BUFFER(info)) {
+      std::lock_guard lock(self.mutex);
+      const auto pts = GST_BUFFER_PTS(buffer);
+      if (GST_CLOCK_TIME_IS_VALID(pts) && self.decoded_pts.contains(pts) &&
+          (!GST_CLOCK_TIME_IS_VALID(self.last_draw_pts) || pts > self.last_draw_pts)) {
+        self.last_draw_pts = pts;
+        if (self.drawn_events.size() < 131072) self.drawn_events.push_back({pts, bench_now_ms()});
+      }
+    }
+    return GST_PAD_PROBE_OK;
+  }
   Json counters() {
     std::lock_guard lock(mutex);
     return {{"pad", pad}, {"camera_id", camera_id}, {"decoded", decoded}, {"consumed", consumed}, {"drawn", drawn_events.size()},
@@ -960,7 +973,21 @@ class Receiver {
       description = std::string("rtph264depay name=depay wait-for-keyframe=true request-keyframe=true ! h264parse ! ") +
           decoder + " ! videoconvert ! video/x-raw,format=BGRA ! appsink name=out sync=false max-buffers=1 drop=true wait-on-eos=false";
     }
-    if (options_.display) description += " raw. ! queue max-size-buffers=1 max-size-bytes=0 max-size-time=0 leaky=downstream ! glimagesink name=display sync=false";
+    bool use_d3d11_display = false;
+#if defined(_WIN32)
+    if (options_.display && !options_.window_handles.empty()) {
+      auto* d3d11_sink = gst_element_factory_find("d3d11videosink");
+      auto* d3d11_up = gst_element_factory_find("d3d11upload");
+      use_d3d11_display = (d3d11_sink != nullptr && d3d11_up != nullptr);
+      if (d3d11_sink) gst_object_unref(d3d11_sink);
+      if (d3d11_up) gst_object_unref(d3d11_up);
+    }
+#endif
+    if (options_.display) {
+      description += use_d3d11_display
+          ? " raw. ! queue max-size-buffers=1 max-size-bytes=0 max-size-time=0 leaky=downstream ! d3d11upload ! d3d11videosink name=display sync=false"
+          : " raw. ! queue max-size-buffers=1 max-size-bytes=0 max-size-time=0 leaky=downstream ! glimagesink name=display sync=false";
+    }
     auto* bin = gst_parse_bin_from_description(description.c_str(), TRUE, &error);
     if (error || !bin) {
       const std::string message = error ? error->message : "decode bin unavailable";
@@ -968,7 +995,7 @@ class Receiver {
     }
     gst_bin_add(GST_BIN(pipeline_), bin);
 #if defined(__APPLE__) || defined(_WIN32)
-    if (!options_.window_handles.empty()) {
+    if (!use_d3d11_display && !options_.window_handles.empty()) {
       // GL elements can discover another track's context via the common
       // pipeline. Separate displays keep each native drawable independent;
       // WGL also rejects concurrent cross-track context sharing on Windows.
@@ -1002,8 +1029,17 @@ class Receiver {
         gst_video_overlay_set_window_handle(GST_VIDEO_OVERLAY(display), options_.window_handles[index]);
         gst_video_overlay_handle_events(GST_VIDEO_OVERLAY(display), FALSE);
       }
-      g_signal_connect_data(display, "client-draw", G_CALLBACK(Track::retained_draw),
-          new std::shared_ptr<Track>(track), Track::release_draw_owner, static_cast<GConnectFlags>(0));
+      if (use_d3d11_display) {
+        if (auto* disp_sink = gst_element_get_static_pad(display, "sink")) {
+          gst_pad_add_probe(disp_sink, GST_PAD_PROBE_TYPE_BUFFER,
+              retained_probe<Track, Track::display_sink>,
+              new std::shared_ptr<Track>(track), release_callback_owner<Track>);
+          gst_object_unref(disp_sink);
+        }
+      } else {
+        g_signal_connect_data(display, "client-draw", G_CALLBACK(Track::retained_draw),
+            new std::shared_ptr<Track>(track), Track::release_draw_owner, static_cast<GConnectFlags>(0));
+      }
       gst_object_unref(display);
     }
     for (const auto& [name, callback] : {std::pair{"depay", retained_probe<Track, Track::compressed>},
