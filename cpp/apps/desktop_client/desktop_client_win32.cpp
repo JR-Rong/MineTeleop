@@ -1,3 +1,9 @@
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
+#endif
+#ifndef WINVER
+#define WINVER 0x0A00
+#endif
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -365,16 +371,23 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show_cmd) {
     // stalling the C++ 20 Hz control loop when another window is focused.
     SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS);
 #if defined(PROCESS_POWER_THROTTLING_CURRENT_VERSION)
-    PROCESS_POWER_THROTTLING_STATE throttling{};
-    throttling.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
-    throttling.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED
+    if (HMODULE kernel32 = GetModuleHandleW(L"kernel32.dll")) {
+      using SetProcessInformationFn = BOOL(WINAPI*)(HANDLE, int, LPVOID, DWORD);
+      if (auto set_proc_info = reinterpret_cast<SetProcessInformationFn>(
+              GetProcAddress(kernel32, "SetProcessInformation"))) {
+        PROCESS_POWER_THROTTLING_STATE throttling{};
+        throttling.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+        throttling.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED
 #if defined(PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION)
-        | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION
+            | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION
 #endif
-        ;
-    throttling.StateMask = 0;
-    SetProcessInformation(
-        GetCurrentProcess(), ProcessPowerThrottling, &throttling, sizeof(throttling));
+            ;
+        throttling.StateMask = 0;
+        constexpr int kProcessPowerThrottling = 4;
+        set_proc_info(
+            GetCurrentProcess(), kProcessPowerThrottling, &throttling, sizeof(throttling));
+      }
+    }
 #endif
 
     DesktopClientHost host(std::move(options));
@@ -382,7 +395,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show_cmd) {
 
     HICON app_icon = LoadIconW(instance, MAKEINTRESOURCEW(101));
     if (app_icon == nullptr) {
-      app_icon = LoadIconW(nullptr, IDI_APPLICATION);
+      app_icon = LoadIconW(nullptr, MAKEINTRESOURCEW(32512));
     }
 
     WNDCLASSEXW wc{};
@@ -391,7 +404,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show_cmd) {
     wc.hInstance = instance;
     wc.hIcon = app_icon;
     wc.hIconSm = app_icon;
-    wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
     wc.hbrBackground = CreateSolidBrush(RGB(8, 16, 29));
     wc.lpszClassName = L"MineTeleopDesktopWindowClass";
     RegisterClassExW(&wc);

@@ -1,3 +1,6 @@
-#pragma once
+#ifndef MINE_TELEOP_DESKTOP_RESOURCE_H
+#define MINE_TELEOP_DESKTOP_RESOURCE_H
 
 #define IDI_MINETELEOP_ICON 101
+
+#endif
