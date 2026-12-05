@@ -131,7 +131,7 @@ struct ScopedRealtimeSystemGuard {
     };
     using WlanOpenHandleFn = DWORD(WINAPI*)(DWORD, PVOID, PDWORD, PHANDLE);
     using WlanEnumInterfacesFn = DWORD(WINAPI*)(HANDLE, PVOID, WlanInterfaceInfoList**);
-    using WlanSetInterfaceFn = DWORD(WINAPI*)(HANDLE, const GUID*, int, DWORD, const PVOID, PVOID);
+    using WlanSetInterfaceFn = DWORD(WINAPI*)(HANDLE, const GUID*, int, DWORD, const void*, PVOID);
     using WlanFreeMemoryFn = VOID(WINAPI*)(PVOID);
 
     auto open_fn = reinterpret_cast<WlanOpenHandleFn>(GetProcAddress(wlan_dll, "WlanOpenHandle"));
