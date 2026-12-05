@@ -102,6 +102,79 @@ struct ScopedComApartment {
   }
 };
 
+// Keeps the operator display awake and enables Windows WLAN Media Streaming Mode
+// for the lifetime of the console so Wi-Fi adapters (e.g. MediaTek MT7921) do not
+// perform multi-second off-channel background scans during active teleoperation.
+struct ScopedRealtimeSystemGuard {
+  bool active{false};
+  HMODULE wlan_dll{nullptr};
+  HANDLE wlan_handle{nullptr};
+  using WlanCloseHandleFn = DWORD(WINAPI*)(HANDLE, PVOID);
+  WlanCloseHandleFn close_fn{nullptr};
+
+  explicit ScopedRealtimeSystemGuard(bool enable) noexcept : active(enable) {
+    if (!active) return;
+    SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED);
+
+    wlan_dll = LoadLibraryExW(L"wlanapi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (wlan_dll == nullptr) return;
+
+    struct WlanInterfaceInfo {
+      GUID guid;
+      WCHAR description[256];
+      int state;
+    };
+    struct WlanInterfaceInfoList {
+      DWORD count;
+      DWORD index;
+      WlanInterfaceInfo items[1];
+    };
+    using WlanOpenHandleFn = DWORD(WINAPI*)(DWORD, PVOID, PDWORD, PHANDLE);
+    using WlanEnumInterfacesFn = DWORD(WINAPI*)(HANDLE, PVOID, WlanInterfaceInfoList**);
+    using WlanSetInterfaceFn = DWORD(WINAPI*)(HANDLE, const GUID*, int, DWORD, const PVOID, PVOID);
+    using WlanFreeMemoryFn = VOID(WINAPI*)(PVOID);
+
+    auto open_fn = reinterpret_cast<WlanOpenHandleFn>(GetProcAddress(wlan_dll, "WlanOpenHandle"));
+    auto enum_fn = reinterpret_cast<WlanEnumInterfacesFn>(GetProcAddress(wlan_dll, "WlanEnumInterfaces"));
+    auto set_fn = reinterpret_cast<WlanSetInterfaceFn>(GetProcAddress(wlan_dll, "WlanSetInterface"));
+    auto free_fn = reinterpret_cast<WlanFreeMemoryFn>(GetProcAddress(wlan_dll, "WlanFreeMemory"));
+    close_fn = reinterpret_cast<WlanCloseHandleFn>(GetProcAddress(wlan_dll, "WlanCloseHandle"));
+    if (!open_fn || !enum_fn || !set_fn || !free_fn || !close_fn) return;
+
+    DWORD negotiated = 0;
+    if (open_fn(2, nullptr, &negotiated, &wlan_handle) != ERROR_SUCCESS || wlan_handle == nullptr) {
+      wlan_handle = nullptr;
+      return;
+    }
+    WlanInterfaceInfoList* list = nullptr;
+    if (enum_fn(wlan_handle, nullptr, &list) == ERROR_SUCCESS && list != nullptr) {
+      constexpr int kWlanIntfOpcodeMediaStreamingMode = 3;
+      const BOOL streaming = TRUE;
+      for (DWORD i = 0; i < list->count; ++i) {
+        static_cast<void>(set_fn(
+            wlan_handle,
+            &list->items[i].guid,
+            kWlanIntfOpcodeMediaStreamingMode,
+            sizeof(streaming),
+            &streaming,
+            nullptr));
+      }
+      free_fn(list);
+    }
+  }
+
+  ~ScopedRealtimeSystemGuard() {
+    if (!active) return;
+    if (wlan_handle != nullptr && close_fn != nullptr) {
+      static_cast<void>(close_fn(wlan_handle, nullptr));
+    }
+    if (wlan_dll != nullptr) {
+      FreeLibrary(wlan_dll);
+    }
+    SetThreadExecutionState(ES_CONTINUOUS);
+  }
+};
+
 void enable_per_monitor_dpi_v2() noexcept {
   if (HMODULE user32 = GetModuleHandleW(L"user32.dll")) {
     using SetProcessDpiAwarenessContextFn = BOOL(WINAPI*)(HANDLE);
@@ -961,6 +1034,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show_cmd) {
     }
 #endif
 
+    ScopedRealtimeSystemGuard realtime_guard(!options.smoke_test);
     DesktopClientHost host(std::move(options));
     host.start();
 

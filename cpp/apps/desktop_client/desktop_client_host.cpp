@@ -1652,7 +1652,7 @@ struct DesktopClientHost::NativeSessionManager {
                 courier_inbox.pop_front();
                 return front;
               },
-              [&]() { return is_direct_udp && all_critical_healthy && vehicle_profile_active; },
+              [&]() { return is_direct_udp; },
               [&](const Json& req) {
                 auto resp = ctx->runtime->control_transport_bridge(req);
                 if (resp.is_object()) {
