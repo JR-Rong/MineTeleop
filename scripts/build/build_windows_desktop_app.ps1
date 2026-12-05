@@ -157,7 +157,7 @@ $Shortcut.Description = "MineTeleop 原生矿卡遥控驾驶台"
 $Shortcut.Save()
 Write-Host "已在桌面创建 [MineTeleop 控制台] 双击图标！"
 '@
-Set-Content -LiteralPath (Join-Path $OutputDir "Create-Desktop-Shortcut.ps1") -Value $ShortcutScript -Encoding UTF8
+[System.IO.File]::WriteAllText((Join-Path $OutputDir "Create-Desktop-Shortcut.ps1"), $ShortcutScript, (New-Object System.Text.UTF8Encoding($true)))
 
 # Strip SDK GStreamer from PATH to verify MineTeleop.exe is self-contained on clean PCs.
 $env:PATH = $OriginalPath
