@@ -543,8 +543,15 @@ bool DriverConsoleRuntime::consume_vehicle_control_result_locked(const Json& inp
     }
     if (!receipt.progress && !receipt.command_reconciliation) return false;
   }
-  int timeout_ms;
-  { std::lock_guard lock(mutex_); timeout_ms = control_recovery_timeout_ms_; }
+  int timeout_ms = 5000;
+  int ack_tolerance_ms = 0;
+  {
+    std::lock_guard lock(mutex_);
+    timeout_ms = control_recovery_timeout_ms_;
+    ack_tolerance_ms = driver_ack_tolerance_ms_;
+  }
+  control_transport_sender_.set_tolerance_ms(ack_tolerance_ms);
+  control_dc_ack_recovery_.set_tolerance_ms(ack_tolerance_ms);
   const auto previous_path = control_transport_sender_.path();
   const auto receipt = control_transport_sender_.note_result(result, now, timeout_ms);
   // Selection conflicts and slower relay qualification can fall back inside
@@ -1322,6 +1329,7 @@ bool DriverConsoleRuntime::send_native_control_sample(std::stop_token stop) {
       // any ACK of this cycle is consumed, including the drain below and the DC observation.
       control_signaling_ack_recovery_.set_tolerance_ms(ack_tolerance_ms);
       control_dc_ack_recovery_.set_tolerance_ms(ack_tolerance_ms);
+      control_transport_sender_.set_tolerance_ms(ack_tolerance_ms);
       {
         std::lock_guard lock(mutex_);
         if (session_id_ != session || control_token_ != control_token ||
@@ -1420,7 +1428,10 @@ bool DriverConsoleRuntime::send_native_control_sample(std::stop_token stop) {
           sample.ui_control_epoch, monotonic_ms);
       if (dc_ready && !control_signaling_ack_recovery_.waiting() &&
           control_transport_sender_.consider_dc(current_media_attempt, monotonic_ms, recovery_timeout_ms)) {
-        control_dc_ack_window_.reset(); control_dc_ack_recovery_.reset(); control_dc_last_ack_seq_ = 0;
+        control_dc_ack_window_.reset();
+        control_dc_ack_recovery_.reset();
+        control_dc_ack_recovery_.set_tolerance_ms(ack_tolerance_ms);
+        control_dc_last_ack_seq_ = 0;
       }
       if (control_transport_sender_.path() == detail::ControlPath::DataChannel) {
         const auto dc_transition = control_dc_ack_recovery_.observe(monotonic_ms, control_dc_ack_window_.pending_count(),

@@ -95,6 +95,29 @@ void driver_negotiates_transient_hold_from_offer() {
   intent.critical_video_ready = true; intent.critical_video_transient = true;
   bool rejected = false; try { intent.validate(); } catch (const std::invalid_argument&) { rejected = true; }
   expect(rejected, "intent accepted transient video while video was ready");
+
+  ControlTransportSender sender;
+  sender.set_data_channel_is_p2p(true);
+  sender.set_tolerance_ms(700);
+  expect(sender.consider_dc("media-a", 0, 5000) && sender.path() == ControlPath::DataChannel,
+      "initial P2P DC trial failed");
+  for (std::uint64_t seq = 1; seq <= 3; ++seq) {
+    auto sel = command(seq, seq * 50).to_json(); sel["intent_seq"] = 100 + seq; sel["intent_fresh"] = true;
+    sender.decorate(sel); sender.note_sent(sel, ControlPath::DataChannel, seq * 50);
+    Json sel_res = {{"event", "vehicle_control_result"}, {"protocol", kControlTransportCapability},
+        {"session_id", "session-001"}, {"vehicle_id", "vehicle-001"}, {"driver_id", "driver-001"},
+        {"command_seq", seq}, {"intent_seq", 100 + seq}, {"result_seq", seq}, {"accepted", true},
+        {"rearm_required", false}, {"control_status_seq", 0}, {"reason", "accepted"},
+        {"transport_admitted", true}, {"transport_selected", seq == 1}, {"authority_epoch", sender.status().at("epoch")},
+        {"control_transport", sel.at("control_transport")}};
+    expect(sender.note_result(sel_res, seq * 50 + 10, 5000).matched, "DC qualification frame lost");
+  }
+  expect(!sender.holding_motion(), "DC qualification did not complete");
+  expect(!sender.observe(true, "media-a", 720, 5000) && sender.path() == ControlPath::DataChannel,
+      "560ms transient pause within 700ms tolerance tore down DataChannel prematurely");
+  expect(sender.observe(true, "media-a", 870, 5000) && sender.path() == ControlPath::Wss &&
+      sender.status().at("last_fallback_reason") == "dc_result_stall",
+      "710ms stall exceeding 700ms tolerance did not fall back to WSS");
 }
 void version_scope_and_expiry() {
   expect(!DriverConfig{}.enable_experimental_control_transport, "experimental transport default must remain closed pending authority review");

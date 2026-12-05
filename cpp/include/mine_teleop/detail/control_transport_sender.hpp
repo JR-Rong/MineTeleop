@@ -36,6 +36,10 @@ class ControlTransportSender {
   void reset() { *this = {}; }
   void reset_feedback_comparison() { wss_.reset(); dc_.reset(); baseline_wss_ms_.reset(); }
   void set_data_channel_is_p2p(bool value) { dc_is_p2p_ = value; }
+  void set_tolerance_ms(int tolerance_ms) noexcept {
+    tolerance_ms_ = tolerance_ms > 0 ? tolerance_ms : 0;
+  }
+  [[nodiscard]] int tolerance_ms() const noexcept { return tolerance_ms_; }
   [[nodiscard]] ControlPath path() const { return stamp_.path; }
   [[nodiscard]] bool owns_dc_publication(const Json& payload) const {
     if (path() != ControlPath::DataChannel || !payload.is_object() ||
@@ -97,10 +101,12 @@ class ControlTransportSender {
         dc_is_p2p_ && wss_.healthy(now), owner_epoch, now);
   }
   bool consider_dc(std::string_view attempt, std::int64_t now, int timeout_ms) {
+    const int stall_ms = stall_threshold_ms();
+    const int max_wss_age_ms = wss_unhealthy_age_ms();
     const bool unhealthy_wss = first_wss_sent_ms_ >= 0 && now >= first_wss_sent_ms_ &&
-        now - first_wss_sent_ms_ >= NativeControlAckRecovery::kStallMs &&
-        (last_wss_result_ms_ < 0 || now - last_wss_result_ms_ > NativeControlAckRecovery::kStallMs ||
-         last_wss_result_age_ms_ > NativeControlAckRecovery::kFreshAckMs);
+        now - first_wss_sent_ms_ >= stall_ms &&
+        (last_wss_result_ms_ < 0 || now - last_wss_result_ms_ > stall_ms ||
+         last_wss_result_age_ms_ > max_wss_age_ms);
     if (attempt.empty() || path() != ControlPath::Wss || holding_motion() ||
         (!dc_is_p2p_ && !wss_.healthy(now) && !unhealthy_wss)) return false;
     // A voluntary upgrade retires the current input epoch. After any DC
@@ -142,7 +148,7 @@ class ControlTransportSender {
       }
       const char* why = !dc_ready ? detail_why.c_str()
           : (stamp_.media_attempt != attempt ? "media_attempt_changed"
-          : ((last_dc_result_ms_ >= 0 && now - last_dc_result_ms_ > NativeControlAckRecovery::kStallMs) ? "dc_result_stall"
+          : ((last_dc_result_ms_ >= 0 && now - last_dc_result_ms_ > stall_threshold_ms()) ? "dc_result_stall"
           : ((holding_motion() && now >= deadline_) ? "holding_deadline" : nullptr)));
       if (why != nullptr) {
         begin(ControlPath::Wss, {}, now, timeout_ms, why);
@@ -218,7 +224,7 @@ class ControlTransportSender {
       last_dc_result_ms_ = std::max(last_dc_result_ms_,
           age <= NativeControlAckRecovery::kFreshAckMs ? now : sent.started);
       if (path() == ControlPath::DataChannel && !selecting_ &&
-          last_dc_result_ms_ >= 0 && now - last_dc_result_ms_ > NativeControlAckRecovery::kStallMs) {
+          last_dc_result_ms_ >= 0 && now - last_dc_result_ms_ > stall_threshold_ms()) {
         begin(ControlPath::Wss, {}, now, timeout_ms);
         receipt.boundary = true;
       }
@@ -322,6 +328,17 @@ class ControlTransportSender {
   std::deque<Sent> sent_;
   Health wss_, dc_;
   std::optional<double> baseline_wss_ms_;
+  [[nodiscard]] int stall_threshold_ms() const noexcept {
+    return tolerance_ms_ > 0
+        ? std::max<int>(tolerance_ms_, NativeControlAckRecovery::kStallMs)
+        : NativeControlAckRecovery::kStallMs;
+  }
+  [[nodiscard]] int wss_unhealthy_age_ms() const noexcept {
+    return tolerance_ms_ > 0
+        ? std::max<int>(tolerance_ms_, NativeControlAckRecovery::kFreshAckMs)
+        : NativeControlAckRecovery::kFreshAckMs;
+  }
+  int tolerance_ms_{0};
   std::optional<std::string> last_accepted_gear_;
   bool awaiting_neutral_{false};
 };

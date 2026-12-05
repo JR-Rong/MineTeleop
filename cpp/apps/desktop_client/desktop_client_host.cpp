@@ -1406,14 +1406,12 @@ struct DesktopClientHost::NativeSessionManager {
         std::string negotiation;
         std::vector<std::string> camera_ids;
         Json media_status;
-        bool vehicle_profile_active = false;
         {
           std::lock_guard lock(ctx->mutex);
           rx = ctx->receiver;
           negotiation = ctx->media_negotiation_id;
           camera_ids = ctx->camera_ids;
           media_status = ctx->media_status;
-          vehicle_profile_active = ctx->vehicle_profile_active;
         }
 
         if (!rx || negotiation.empty()) {
@@ -1513,7 +1511,10 @@ struct DesktopClientHost::NativeSessionManager {
         Json metric_streams = Json::array();
         Json missing_cameras = Json::array();
         bool all_critical_healthy = !critical_ids.empty() || explicit_zero_critical;
-        bool any_transient = false;
+        bool all_blocked_transient = true;
+        bool saw_blocked_critical = false;
+        const bool hold_negotiated =
+            nc.value("transient_hold", Json::object()).value("negotiated", false);
 
         for (const auto& cid : camera_ids) {
           auto& st = cam_states[cid];
@@ -1555,19 +1556,23 @@ struct DesktopClientHost::NativeSessionManager {
           if (is_critical) {
             if (!healthy) {
               all_critical_healthy = false;
+              saw_blocked_critical = true;
+              const bool cam_transient =
+                  st.admitted && peer_state == "connected" && last_consumed_ms > 0.0;
+              if (!cam_transient) all_blocked_transient = false;
               if (!st.admitted) missing_cameras.push_back(cid);
               if (st.prev_healthy) {
                 ++st.consecutive_anomalies;
                 bump_rev(bad_revision);
-                if (peer_state != "connected" || age_ms > static_cast<double>(stale_ms)) {
+                if (!cam_transient || !hold_negotiated) {
                   bump_rev(brake_revision);
-                } else {
-                  any_transient = true;
                 }
               } else if (st.admitted && age_ms > static_cast<double>(stale_ms) && st.consecutive_anomalies == 0) {
                 ++st.consecutive_anomalies;
                 bump_rev(bad_revision);
-                bump_rev(brake_revision);
+                if (!cam_transient || !hold_negotiated) {
+                  bump_rev(brake_revision);
+                }
               }
             } else {
               st.consecutive_anomalies = 0;
@@ -1600,6 +1605,8 @@ struct DesktopClientHost::NativeSessionManager {
         for (const auto& req_cid : critical_ids) {
           if (std::find(camera_ids.begin(), camera_ids.end(), req_cid) == camera_ids.end()) {
             all_critical_healthy = false;
+            saw_blocked_critical = true;
+            all_blocked_transient = false;
             missing_cameras.push_back(req_cid);
           }
         }
@@ -1607,7 +1614,7 @@ struct DesktopClientHost::NativeSessionManager {
         const Json next_video_health{
             {"ready", all_critical_healthy},
             {"sample_healthy", all_critical_healthy},
-            {"transient", !all_critical_healthy && any_transient},
+            {"transient", !all_critical_healthy && saw_blocked_critical && all_blocked_transient},
             {"reason", all_critical_healthy ? "ok" : "critical_camera_not_ready"},
             {"bad_sample_revision", bad_revision},
             {"brake_sample_revision", brake_revision},
