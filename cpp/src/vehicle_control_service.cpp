@@ -393,6 +393,18 @@ SessionControlProfileResult VehicleControlService::receive_session_profile(
   transient_hold_.reset();
   hold_output_.reset();
   receiver_.set_consecutive_late_frame_limit(request.profile.consecutive_late_frame_limit);
+  if (safety_.state() == SafetyState::TimeoutBrake && mock_bench_bypass) {
+    if (safety_.reset_to_standby()) {
+      timeout_profile_revoked_ = false;
+      adapter_safe_stop_active_ = false;
+      control_braking_wait_ = false;
+      recovery_brake_hold_ = false;
+      driver_control_link_ready_ = true;
+      operator_input_ready_ = true;
+      recovery_samples_healthy_ = true;
+      timing_rearm_required_ = true;
+    }
+  }
   return cache_result(profile_result(
       request,
       timestamp_ms,
@@ -503,10 +515,20 @@ ReceiveResult VehicleControlService::receive_command(const ControlCommand& comma
           ControlRecoveryCause::ControlLink, timestamp_ms);
     }
   }
+  const bool has_motion_request =
+      effective.throttle > 1e-9 || std::abs(effective.steering) > 1e-9;
+  if (!effective.estop && control_braking_wait_ && !has_motion_request &&
+      last_effective_command_ && effective.gear != last_effective_command_->gear) {
+    // Preserve the vehicle's active gear on neutral recovery heartbeats when the
+    // driver's route-recovery gear lags behind an already applied gear shift,
+    // instead of rejecting every heartbeat and starving the 800 ms watchdog.
+    effective.gear = last_effective_command_->gear;
+    if (result.command) result.command->gear = last_effective_command_->gear;
+    result.warnings.emplace_back("control_recovery_gear_preserved");
+  }
   if (!effective.estop && (control_braking_wait_ || timing_rearm_required_ ||
       (safety_.state() == SafetyState::Hold && !transient_hold_.active())) &&
-      (effective.throttle > 1e-9 || std::abs(effective.steering) > 1e-9 ||
-       (control_braking_wait_ && last_effective_command_ && effective.gear != last_effective_command_->gear))) {
+      has_motion_request) {
     // Recovery is intentionally explicit: a command gap withdraws traction,
     // and a fresh neutral command must be applied before any prior held input
     // can produce torque again. Brake remains allowed during this re-arm.
@@ -669,7 +691,13 @@ bool VehicleControlService::request_vcu_handshake() {
   }
   if (!adapter_->request_vcu_handshake()) return false;
   if (!safety_.reset_to_standby()) return false;
+  timeout_profile_revoked_ = false;
   adapter_safe_stop_active_ = false;
+  control_braking_wait_ = false;
+  recovery_brake_hold_ = false;
+  driver_control_link_ready_ = true;
+  operator_input_ready_ = true;
+  recovery_samples_healthy_ = true;
   return true;
 }
 
@@ -855,6 +883,9 @@ void VehicleControlService::apply_recovery_brake(std::string_view gear_override)
 void VehicleControlService::evaluate_control_watchdog() {
   const auto now = monotonic_clock_();
   safety_.tick(now);
+  if (safety_.state() != SafetyState::TimeoutBrake) {
+    timeout_profile_revoked_ = false;
+  }
   // A control gap becomes a hold instead of an immediate braking wait. DEGRADED alone is not a gap:
   // require_input_rearm() also forces it (for example when a braking wait is released) while commands keep
   // arriving, so the gap itself, measured from the last valid command, must have reached the threshold.
@@ -868,8 +899,14 @@ void VehicleControlService::evaluate_control_watchdog() {
       safety_.state() == SafetyState::Estop || safety_.state() == SafetyState::Fault) {
     // Revoke software traction authority before touching the adapter. This
     // remains true even when the physical safe-stop call reports an error.
-    if (safety_.state() != SafetyState::Hold) {
-      end_transient_hold(safety_.state() == SafetyState::TimeoutBrake ? "hard_timeout" : "safety_latched");
+    if (safety_.state() == SafetyState::TimeoutBrake) {
+      if (!timeout_profile_revoked_) {
+        timeout_profile_revoked_ = true;
+        end_transient_hold("hard_timeout");
+        clear_session_profile();
+      }
+    } else if (safety_.state() != SafetyState::Hold) {
+      end_transient_hold("safety_latched");
       clear_session_profile();
     }
     const bool adapter_owns_recoverable_stop =

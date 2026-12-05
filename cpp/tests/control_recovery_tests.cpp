@@ -244,6 +244,76 @@ void test_coalesced_third_sample_still_withdraws_and_wire_revisions_are_required
   expect(service.session_control_profile().at("active") == true, "historical readiness event revoked profile");
   service.close();
 }
+
+void test_timeout_brake_profile_reapply_recovers_without_self_wipe() {
+  auto config = load_vehicle_config("configs/vehicle-agent.dev.yaml");
+  config.field_safety.commissioning_mode = "bench";
+  auto adapter = std::make_unique<MockVehicleAdapter>();
+  test::LogicalTimeControlService service(config, "driver-001", "session-001", "token", std::move(adapter));
+  service.start(0);
+  expect(service.receive_session_profile(profile(), 0).accepted, "initial profile rejected");
+  expect(service.receive_command(command(1, 0, true), 0).accepted, "initial motion rejected");
+  service.tick(config.control.control_timeout_ms + 50);
+  expect(service.safety_state() == SafetyState::TimeoutBrake &&
+      !service.session_control_profile().at("active").get<bool>(),
+      "hard timeout did not clear initial profile");
+
+  auto re_prof = profile();
+  re_prof.seq = 2;
+  re_prof.sent_at_utc_ms = 1000;
+  expect(service.receive_session_profile(re_prof, 1000).accepted, "re-applied bench profile rejected");
+  expect(service.safety_state() == SafetyState::Standby &&
+      service.session_control_profile().at("active").get<bool>(),
+      "bench profile re-apply did not reset TimeoutBrake to Standby");
+  service.tick(1050);
+  service.tick(1500);
+  expect(service.safety_state() == SafetyState::Standby &&
+      service.session_control_profile().at("active").get<bool>(),
+      "periodic watchdog tick wiped freshly re-applied session profile");
+
+  // Stale held motion after the gap is rejected; neutral re-arm followed by fresh motion restores ControlActive.
+  const auto gap_rearm = service.receive_command(command(2, 1550, true), 1550);
+  expect(!gap_rearm.accepted && gap_rearm.reason == "degraded_neutral_required",
+      "post-timeout held motion bypassed neutral re-arm");
+  expect(service.receive_command(command(3, 1600, false), 1600).accepted,
+      "post-timeout neutral re-arm rejected");
+  expect(service.receive_command(command(4, 1650, true), 1650).accepted &&
+      service.safety_state() == SafetyState::ControlActive &&
+      service.session_control_profile().at("active").get<bool>(),
+      "fresh command after bench profile re-apply did not restore active control");
+  service.close();
+}
+
+void test_lagged_recovery_gear_neutral_heartbeat_preserves_gear_and_watchdog() {
+  auto config = load_vehicle_config("configs/vehicle-agent.dev.yaml");
+  auto adapter = std::make_unique<MockVehicleAdapter>();
+  auto* view = adapter.get();
+  test::LogicalTimeControlService service(config, "driver-001", "session-001", "token", std::move(adapter));
+  service.start(0);
+  expect(service.receive_session_profile(profile(), 0).accepted, "profile rejected");
+  auto forward = command(1, 0, true);
+  forward.gear = "D";
+  expect(service.receive_command(forward, 0).accepted && view->read_telemetry().gear == "D",
+      "initial D motion failed");
+  service.set_control_braking_wait(true, 20, ControlRecoveryCause::ControlLink);
+
+  // Simulate client sending lagged recovery_gear="R" on neutral heartbeats for >800ms.
+  for (std::uint64_t seq = 2; seq <= 22; ++seq) {
+    const std::int64_t now = static_cast<std::int64_t>(seq) * 50;
+    auto hb = command(seq, now, false);
+    hb.gear = "R";
+    hb.control_link_ready = false;
+    hb.operator_input_ready = false;
+    const auto res = service.receive_command(hb, now);
+    expect(res.accepted && res.command && res.command->gear == "D" && res.command->brake == 1.0,
+        "neutral recovery heartbeat with lagged gear was rejected or shifted gear");
+    service.tick(now);
+    expect(service.safety_state() != SafetyState::TimeoutBrake &&
+        service.session_control_profile().at("active").get<bool>(),
+        "lagged recovery gear neutral heartbeats starved the 800ms watchdog into TimeoutBrake");
+  }
+  service.close();
+}
 }
 int main() {
   const std::vector<std::pair<const char*, std::function<void()>>> tests = {
@@ -255,6 +325,8 @@ int main() {
     {"raw_wire_type_and_false", test_raw_sample_wire_false_and_wrong_type_are_not_promoted_to_health},
     {"four_producer_history_window", test_four_producer_histories_reset_once_without_combining_categories},
     {"coalesced_third_and_required_revisions", test_coalesced_third_sample_still_withdraws_and_wire_revisions_are_required},
+    {"timeout_brake_profile_reapply", test_timeout_brake_profile_reapply_recovers_without_self_wipe},
+    {"lagged_recovery_gear_heartbeat", test_lagged_recovery_gear_neutral_heartbeat_preserves_gear_and_watchdog},
   };
   int failures = 0;
   for (const auto& [name, run] : tests) {

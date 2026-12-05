@@ -335,6 +335,21 @@ void rearm_preserves_the_last_accepted_gear_across_routes() {
     expect(sender.recovery_gear().has_value() == (seq == 4),
         "only a fresh accepted neutral command should release the gear guard");
   }
+
+  ControlTransportSender gear_sender;
+  gear_sender.set_data_channel_is_p2p(true);
+  auto rev = payload(1, 100); rev["gear"] = "R";
+  gear_sender.note_sent(rev, ControlPath::Wss, 100);
+  expect(gear_sender.note_result(response(rev), 110, 5000).matched, "initial R gear lost");
+  auto fwd_inflight = payload(2, 150); fwd_inflight["gear"] = "D";
+  gear_sender.note_sent(fwd_inflight, ControlPath::Wss, 150);
+  expect(!gear_sender.consider_dc("media-g", 160, 5000),
+      "voluntary DC upgrade fired while R->D gear shift was still unacknowledged");
+  gear_sender.begin(ControlPath::DataChannel, "media-g", 165, 5000);
+  expect(gear_sender.recovery_gear() == "R", "pre-result recovery_gear was not R");
+  expect(gear_sender.note_result(response(fwd_inflight), 175, 5000).matched &&
+      gear_sender.recovery_gear() == "D",
+      "prior-epoch accepted WSS gear shift did not update recovery_gear to D");
 }
 void slower_dc_and_lost_selection() {
   ControlTransportSender sender; baseline(sender); expect(sender.consider_dc("media-a", 200, 5000), "trial missing");

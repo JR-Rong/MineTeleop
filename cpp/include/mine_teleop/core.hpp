@@ -966,6 +966,7 @@ class VehicleControlService {
   std::optional<SessionControlProfileResult> last_session_profile_result_;
   std::optional<ControlCommand> last_effective_command_;
   bool adapter_safe_stop_active_{false};
+  bool timeout_profile_revoked_{false};
   bool timing_rearm_required_{false};
   bool control_braking_wait_{false};
   bool recovery_brake_hold_{false};

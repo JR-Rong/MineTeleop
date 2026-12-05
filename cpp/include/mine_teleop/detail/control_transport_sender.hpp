@@ -109,6 +109,14 @@ class ControlTransportSender {
          last_wss_result_age_ms_ > max_wss_age_ms);
     if (attempt.empty() || path() != ControlPath::Wss || holding_motion() ||
         (!dc_is_p2p_ && !wss_.healthy(now) && !unhealthy_wss)) return false;
+    if (!unhealthy_wss && last_accepted_gear_) {
+      for (const auto& pending : sent_) {
+        if (!pending.estop && pending.seq > last_accepted_gear_seq_ &&
+            pending.gear != *last_accepted_gear_) {
+          return false;
+        }
+      }
+    }
     // A voluntary upgrade retires the current input epoch. After any DC
     // trial, wait for a sustained neutral input while WSS still works.
     // The existing WSS failure trigger continues to admit a recovery trial.
@@ -206,13 +214,19 @@ class ControlTransportSender {
     const bool admitted = result.at("transport_admitted").get<bool>();
     const bool accepted = result.at("accepted").get<bool>();
     const bool rearm = result.at("rearm_required").get<bool>();
-    if (current && admitted && !sent.estop) {
-      if (rearm && last_accepted_gear_) awaiting_neutral_ = true;
-      if (sent.fresh && accepted &&
-          (!awaiting_neutral_ || (sent.neutral && sent.gear == last_accepted_gear_ &&
-              age <= NativeControlAckRecovery::kFreshAckMs))) {
+    if (admitted && !sent.estop) {
+      if (current) {
+        if (rearm && last_accepted_gear_) awaiting_neutral_ = true;
+        if (sent.fresh && accepted &&
+            (!awaiting_neutral_ || (sent.neutral && sent.gear == last_accepted_gear_ &&
+                age <= NativeControlAckRecovery::kFreshAckMs))) {
+          last_accepted_gear_ = sent.gear;
+          last_accepted_gear_seq_ = std::max(last_accepted_gear_seq_, seq);
+          awaiting_neutral_ = false;
+        }
+      } else if (sent.fresh && accepted && seq > last_accepted_gear_seq_) {
         last_accepted_gear_ = sent.gear;
-        awaiting_neutral_ = false;
+        last_accepted_gear_seq_ = seq;
       }
     }
     if (current && sent.path == ControlPath::Wss) { last_wss_result_ms_ = now; last_wss_result_age_ms_ = age; }
@@ -241,6 +255,7 @@ class ControlTransportSender {
         age <= NativeControlAckRecovery::kFreshAckMs &&
         profile_blocked_dc_ && !profile_recovery_retry_used_) {
       failed_trials_ = 0;
+      next_trial_ms_ = std::min(next_trial_ms_, now);
       profile_blocked_dc_ = false;
       profile_recovery_retry_used_ = true;
     }
@@ -340,6 +355,7 @@ class ControlTransportSender {
   }
   int tolerance_ms_{0};
   std::optional<std::string> last_accepted_gear_;
+  std::uint64_t last_accepted_gear_seq_{0};
   bool awaiting_neutral_{false};
 };
 

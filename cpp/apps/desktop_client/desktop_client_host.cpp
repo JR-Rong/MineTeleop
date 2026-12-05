@@ -1391,6 +1391,7 @@ struct DesktopClientHost::NativeSessionManager {
     std::unique_ptr<detail::NativeControlCourier> courier;
     std::optional<detail::NativeCourierScope> courier_scope;
     std::string active_negotiation;
+    bool dc_ever_qualified = false;
     std::deque<std::string> courier_inbox;
     std::deque<Json> emergency_results;
     std::uint64_t last_emergency_sent_seq = 0;
@@ -1406,12 +1407,14 @@ struct DesktopClientHost::NativeSessionManager {
         std::string negotiation;
         std::vector<std::string> camera_ids;
         Json media_status;
+        bool vehicle_profile_active = false;
         {
           std::lock_guard lock(ctx->mutex);
           rx = ctx->receiver;
           negotiation = ctx->media_negotiation_id;
           camera_ids = ctx->camera_ids;
           media_status = ctx->media_status;
+          vehicle_profile_active = ctx->vehicle_profile_active;
         }
 
         if (!rx || negotiation.empty()) {
@@ -1421,6 +1424,7 @@ struct DesktopClientHost::NativeSessionManager {
 
         if (negotiation != active_negotiation) {
           active_negotiation = negotiation;
+          dc_ever_qualified = false;
           courier.reset();
           courier_scope.reset();
           courier_inbox.clear();
@@ -1659,7 +1663,7 @@ struct DesktopClientHost::NativeSessionManager {
                 courier_inbox.pop_front();
                 return front;
               },
-              [&]() { return is_direct_udp; },
+              [&]() { return is_direct_udp && (dc_ever_qualified || vehicle_profile_active); },
               [&](const Json& req) {
                 auto resp = ctx->runtime->control_transport_bridge(req);
                 if (resp.is_object()) {
@@ -1673,6 +1677,9 @@ struct DesktopClientHost::NativeSessionManager {
                   const std::uint64_t rev = tr.value("revision", std::uint64_t{0});
                   const std::string active_path =
                       (enabled && ep > 0) ? (tr.value("path", "") == "dc" ? "dc" : "wss") : "none";
+                  if (active_path == "dc" && !selecting && !qualifying) {
+                    dc_ever_qualified = true;
+                  }
                   std::lock_guard lock(ctx->mutex);
                   const std::uint64_t prev_rev = ctx->transport_view.value("revision", std::uint64_t{0});
                   const std::string prev_path = ctx->transport_view.value("active_path", "none");
