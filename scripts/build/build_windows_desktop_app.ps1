@@ -13,12 +13,18 @@ Set-StrictMode -Version Latest
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 if ([string]::IsNullOrWhiteSpace($BuildDir)) {
   $BuildDir = Join-Path $RepoRoot "build\windows-desktop-x64"
+} elseif (-not [IO.Path]::IsPathRooted($BuildDir)) {
+  $BuildDir = [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $BuildDir))
 }
 if ([string]::IsNullOrWhiteSpace($OutputDir)) {
   $OutputDir = Join-Path $RepoRoot "dist\MineTeleop-Windows-x64"
+} elseif (-not [IO.Path]::IsPathRooted($OutputDir)) {
+  $OutputDir = [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $OutputDir))
 }
 if ([string]::IsNullOrWhiteSpace($ConfigTemplate)) {
   $ConfigTemplate = Join-Path $RepoRoot "configs\driver-console.dev.yaml"
+} elseif (-not [IO.Path]::IsPathRooted($ConfigTemplate)) {
+  $ConfigTemplate = [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $ConfigTemplate))
 }
 
 if ([string]::IsNullOrWhiteSpace($GStreamerRoot)) {
@@ -36,27 +42,34 @@ if ([string]::IsNullOrWhiteSpace($GStreamerRoot)) {
 if ([string]::IsNullOrWhiteSpace($GStreamerRoot) -or -not (Test-Path -LiteralPath $GStreamerRoot -PathType Container)) {
   throw "GStreamer 64-bit MSVC SDK not found; install GStreamer 1.28+ MSVC Runtime & Development or pass -GStreamerRoot"
 }
+$GStreamerRoot = (Resolve-Path -LiteralPath $GStreamerRoot).Path
 
 $GstBin = Join-Path $GStreamerRoot "bin"
 $GstPlugins = Join-Path $GStreamerRoot "lib\gstreamer-1.0"
 $PkgConfig = Join-Path $GstBin "pkg-config.exe"
-$env:PATH = "$GstBin;$env:PATH"
+$OriginalPath = $env:PATH
+$env:PATH = "$GstBin;$OriginalPath"
 $env:PKG_CONFIG_PATH = Join-Path $GStreamerRoot "lib\pkgconfig"
 
+$HasExistingCache = Test-Path -LiteralPath (Join-Path $BuildDir "CMakeCache.txt") -PathType Leaf
 $CmakeArgs = @(
   "-S", $RepoRoot,
   "-B", $BuildDir,
-  "-DMINE_TELEOP_BUILD_VEHICLE_RUNTIME=OFF",
-  "-DMINE_TELEOP_BUILD_SIGNALING_SERVER=OFF",
   "-DMINE_TELEOP_BUILD_CONTROL_CLIENT=ON",
   "-DMINE_TELEOP_DESKTOP_NATIVE_RECEIVER=ON",
-  "-DMINE_TELEOP_REQUIRE_DESKTOP_NATIVE_RECEIVER=ON",
-  "-DMINE_TELEOP_FETCH_MISSING_DEPS=ON"
+  "-DMINE_TELEOP_REQUIRE_DESKTOP_NATIVE_RECEIVER=ON"
 )
+if (-not $HasExistingCache) {
+  $CmakeArgs += @(
+    "-DMINE_TELEOP_BUILD_VEHICLE_RUNTIME=OFF",
+    "-DMINE_TELEOP_BUILD_SIGNALING_SERVER=OFF",
+    "-DMINE_TELEOP_FETCH_MISSING_DEPS=ON"
+  )
+}
 if (Test-Path -LiteralPath $PkgConfig -PathType Leaf) {
   $CmakeArgs += "-DPKG_CONFIG_EXECUTABLE=$PkgConfig"
 }
-if (-not [string]::IsNullOrWhiteSpace($VcpkgRoot)) {
+if (-not $HasExistingCache -and -not [string]::IsNullOrWhiteSpace($VcpkgRoot)) {
   $Toolchain = Join-Path $VcpkgRoot "scripts\buildsystems\vcpkg.cmake"
   if (Test-Path -LiteralPath $Toolchain -PathType Leaf) {
     $CmakeArgs += "-DCMAKE_TOOLCHAIN_FILE=$Toolchain"
@@ -81,29 +94,31 @@ if (-not (Test-Path -LiteralPath $BuiltExe -PathType Leaf)) {
 if (Test-Path -LiteralPath $OutputDir) {
   Remove-Item -LiteralPath $OutputDir -Recurse -Force
 }
-New-Item -ItemType Directory -Force -Path `
-  $OutputDir, `
-  (Join-Path $OutputDir "bin"), `
-  (Join-Path $OutputDir "lib\gstreamer-1.0"), `
-  (Join-Path $OutputDir "libexec\gstreamer-1.0"), `
-  (Join-Path $OutputDir "config") | Out-Null
+$DirsToCreate = @(
+  $OutputDir,
+  (Join-Path $OutputDir "lib\gstreamer-1.0"),
+  (Join-Path $OutputDir "libexec\gstreamer-1.0"),
+  (Join-Path $OutputDir "config")
+)
+New-Item -ItemType Directory -Force -Path $DirsToCreate | Out-Null
 
 $AppExe = Join-Path $OutputDir "MineTeleop.exe"
 Copy-Item -LiteralPath $BuiltExe -Destination $AppExe -Force
 Copy-Item -LiteralPath (Join-Path $RepoRoot "packaging\desktop\MineTeleop.ico") -Destination (Join-Path $OutputDir "MineTeleop.ico") -Force
 
+# Place GStreamer and MSVC/vcpkg runtime DLLs directly alongside MineTeleop.exe
+# so Windows PE loader resolves all imports on double-click without requiring PATH.
+Get-ChildItem -Path $GstBin -Filter "*.dll" -File | ForEach-Object {
+  Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $OutputDir $_.Name) -Force
+}
 $BuiltExeDir = Split-Path -Parent $BuiltExe
 Get-ChildItem -Path $BuiltExeDir -Filter "*.dll" -File -ErrorAction SilentlyContinue | ForEach-Object {
   Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $OutputDir $_.Name) -Force
 }
 
-Get-ChildItem -Path $GstBin -Filter "*.dll" -File | ForEach-Object {
-  Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $OutputDir "bin\$($_.Name)") -Force
-}
-
 $PluginPatterns = @(
   "*app*", "*coreelements*", "*d3d11*", "*d3d12*", "*dtls*", "*libav*",
-  "*nice*", "*nvcodec*", "*opengl*", "*rtp*", "*sctp*", "*srtp*",
+  "*nice*", "*nvcodec*", "*openh264*", "*opengl*", "*rtp*", "*sctp*", "*srtp*",
   "*typefind*", "*udp*", "*videoconvertscale*", "*videoparsers*",
   "*videotestsrc*", "*webrtc*"
 )
@@ -113,8 +128,17 @@ foreach ($pat in $PluginPatterns) {
   }
 }
 
+$GioModules = Join-Path $GStreamerRoot "lib\gio\modules"
+if (Test-Path -LiteralPath $GioModules -PathType Container) {
+  New-Item -ItemType Directory -Force -Path (Join-Path $OutputDir "lib\gio\modules") | Out-Null
+  Get-ChildItem -Path $GioModules -Filter "*.dll" -File -ErrorAction SilentlyContinue | ForEach-Object {
+    Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $OutputDir "lib\gio\modules\$($_.Name)") -Force
+  }
+}
+
 $Scanner = Join-Path $GStreamerRoot "libexec\gstreamer-1.0\gst-plugin-scanner.exe"
 if (Test-Path -LiteralPath $Scanner -PathType Leaf) {
+  Copy-Item -LiteralPath $Scanner -Destination (Join-Path $OutputDir "gst-plugin-scanner.exe") -Force
   Copy-Item -LiteralPath $Scanner -Destination (Join-Path $OutputDir "libexec\gstreamer-1.0\gst-plugin-scanner.exe") -Force
 }
 
@@ -135,15 +159,46 @@ Write-Host "已在桌面创建 [MineTeleop 控制台] 双击图标！"
 '@
 Set-Content -LiteralPath (Join-Path $OutputDir "Create-Desktop-Shortcut.ps1") -Value $ShortcutScript -Encoding UTF8
 
-Push-Location $env:SystemDrive\
-try {
-  $SmokeOut = & $AppExe --smoke-test --video-backend=native
-  if ($LASTEXITCODE -ne 0 -or ($SmokeOut -join "`n") -notmatch '"event":"desktop_smoke_passed"') {
-    throw "Standalone MineTeleop.exe smoke test failed: $SmokeOut"
+# Strip SDK GStreamer from PATH to verify MineTeleop.exe is self-contained on clean PCs.
+$env:PATH = $OriginalPath
+Remove-Item Env:\PKG_CONFIG_PATH -ErrorAction SilentlyContinue
+Remove-Item Env:\GST_PLUGIN_PATH -ErrorAction SilentlyContinue
+Remove-Item Env:\GST_PLUGIN_PATH_1_0 -ErrorAction SilentlyContinue
+Remove-Item Env:\GST_PLUGIN_SYSTEM_PATH -ErrorAction SilentlyContinue
+Remove-Item Env:\GST_PLUGIN_SYSTEM_PATH_1_0 -ErrorAction SilentlyContinue
+
+$Inspector = Join-Path $GstBin "gst-inspect-1.0.exe"
+if (Test-Path -LiteralPath $Inspector -PathType Leaf) {
+  $TempInspect = Join-Path $OutputDir "_gst-inspect-check.exe"
+  Copy-Item -LiteralPath $Inspector -Destination $TempInspect -Force
+  $env:GST_PLUGIN_SYSTEM_PATH_1_0 = ""
+  $env:GST_PLUGIN_PATH_1_0 = Join-Path $OutputDir "lib\gstreamer-1.0"
+  try {
+    foreach ($elem in @("webrtcbin", "nicesrc", "dtlssrtpenc", "sctpenc", "rtph264depay", "h264parse", "avdec_h264", "glimagesink")) {
+      & $TempInspect $elem *> $null
+      if ($LASTEXITCODE -ne 0) {
+        throw "Bundled GStreamer plugin check failed for element: $elem"
+      }
+    }
+  } finally {
+    Remove-Item -LiteralPath $TempInspect -Force -ErrorAction SilentlyContinue
+    Remove-Item Env:\GST_PLUGIN_SYSTEM_PATH_1_0 -ErrorAction SilentlyContinue
+    Remove-Item Env:\GST_PLUGIN_PATH_1_0 -ErrorAction SilentlyContinue
   }
-  Write-Host $SmokeOut
+}
+
+$SmokeStdout = Join-Path $env:TEMP "mine-teleop-smoke-stdout-$PID.log"
+$SmokeStderr = Join-Path $env:TEMP "mine-teleop-smoke-stderr-$PID.log"
+try {
+  $SmokeProc = Start-Process -FilePath $AppExe -ArgumentList @("--smoke-test", "--video-backend=native") -WorkingDirectory "$env:SystemDrive\" -RedirectStandardOutput $SmokeStdout -RedirectStandardError $SmokeStderr -Wait -PassThru
+  $SmokeOut = if (Test-Path -LiteralPath $SmokeStdout) { Get-Content -LiteralPath $SmokeStdout -Raw } else { "" }
+  $SmokeErr = if (Test-Path -LiteralPath $SmokeStderr) { Get-Content -LiteralPath $SmokeStderr -Raw } else { "" }
+  if ($SmokeProc.ExitCode -ne 0 -or $SmokeOut -notmatch '"event":"desktop_smoke_passed"') {
+    throw "Standalone MineTeleop.exe smoke test failed (exit=$($SmokeProc.ExitCode)): stdout=$SmokeOut stderr=$SmokeErr"
+  }
+  Write-Host $SmokeOut.Trim()
 } finally {
-  Pop-Location
+  Remove-Item -LiteralPath $SmokeStdout, $SmokeStderr -Force -ErrorAction SilentlyContinue
 }
 
 if ($CreateDesktopShortcut) {

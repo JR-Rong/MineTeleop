@@ -706,8 +706,10 @@ std::string ensure_writable_log_path(const std::string& configured, const std::f
 }
 
 void configure_desktop_runtime_environment(const std::filesystem::path& exe_path) {
-  if (env_value("NO_PROXY").empty()) set_env_var("NO_PROXY", "127.0.0.1,localhost");
-  if (env_value("no_proxy").empty()) set_env_var("no_proxy", "127.0.0.1,localhost");
+  constexpr const char* kDefaultNoProxy =
+      "127.0.0.1,localhost,::1,192.168.0.0/16,10.0.0.0/8,172.16.0.0/12";
+  if (env_value("NO_PROXY").empty()) set_env_var("NO_PROXY", kDefaultNoProxy);
+  if (env_value("no_proxy").empty()) set_env_var("no_proxy", kDefaultNoProxy);
   if (env_value("MINE_TELEOP_KEEP_SYSTEM_PROXY") != "1") {
     for (const char* proxy_var :
          {"http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"}) {
@@ -772,14 +774,25 @@ void configure_desktop_runtime_environment(const std::filesystem::path& exe_path
   for (const auto& root : gst_roots) {
     const auto plugins = root / "lib" / "gstreamer-1.0";
     if (!std::filesystem::is_directory(plugins, ec)) continue;
-    const auto bin_dir = std::filesystem::is_directory(root / "bin", ec) ? (root / "bin") : root;
+    const auto bin_dir = std::filesystem::is_regular_file(root / "gstreamer-1.0-0.dll", ec)
+        ? root
+        : (std::filesystem::is_directory(root / "bin", ec) ? (root / "bin") : root);
     const std::string cur_path = env_value("PATH");
     set_env_var("PATH", bin_dir.string() + ";" + cur_path);
     set_env_var("GST_PLUGIN_SYSTEM_PATH_1_0", "");
     set_env_var("GST_PLUGIN_PATH_1_0", plugins.string());
-    const auto scanner = root / "libexec" / "gstreamer-1.0" / "gst-plugin-scanner.exe";
-    if (std::filesystem::is_regular_file(scanner, ec)) {
-      set_env_var("GST_PLUGIN_SCANNER", scanner.string());
+    const auto gio_modules = root / "lib" / "gio" / "modules";
+    if (std::filesystem::is_directory(gio_modules, ec) && env_value("GIO_EXTRA_MODULES").empty()) {
+      set_env_var("GIO_EXTRA_MODULES", gio_modules.string());
+    }
+    for (const auto& scanner : {
+             root / "gst-plugin-scanner.exe",
+             root / "libexec" / "gstreamer-1.0" / "gst-plugin-scanner.exe",
+         }) {
+      if (std::filesystem::is_regular_file(scanner, ec)) {
+        set_env_var("GST_PLUGIN_SCANNER", scanner.string());
+        break;
+      }
     }
     const auto cache_dir = user_desktop_cache_dir();
     std::filesystem::create_directories(cache_dir, ec);

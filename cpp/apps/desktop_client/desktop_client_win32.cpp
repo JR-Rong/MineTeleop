@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <filesystem>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -26,7 +27,39 @@ using mine_teleop::desktop::DesktopVideoBackend;
 using mine_teleop::desktop::DesktopVideoViewport;
 
 constexpr UINT kWmApplyVideoLayout = WM_APP + 41;
+constexpr UINT_PTR kTimerMonitorShell = 1;
 constexpr std::size_t kPreallocatedNativeVideoViews = 8;
+
+std::wstring env_wide(const wchar_t* name) {
+  const DWORD needed = GetEnvironmentVariableW(name, nullptr, 0);
+  if (needed <= 1) return {};
+  std::wstring value(static_cast<std::size_t>(needed - 1), L'\0');
+  GetEnvironmentVariableW(name, value.data(), needed);
+  return value;
+}
+
+std::filesystem::path find_chromium_app_browser() {
+  std::error_code ec;
+  std::vector<std::filesystem::path> candidates;
+  for (const wchar_t* env_name : {L"ProgramFiles(x86)", L"ProgramFiles", L"LOCALAPPDATA"}) {
+    const auto base = env_wide(env_name);
+    if (!base.empty()) {
+      candidates.push_back(std::filesystem::path(base) / L"Microsoft" / L"Edge" / L"Application" / L"msedge.exe");
+    }
+  }
+  candidates.emplace_back(L"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe");
+  candidates.emplace_back(L"C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe");
+  for (const wchar_t* env_name : {L"ProgramFiles", L"ProgramFiles(x86)", L"LOCALAPPDATA"}) {
+    const auto base = env_wide(env_name);
+    if (!base.empty()) {
+      candidates.push_back(std::filesystem::path(base) / L"Google" / L"Chrome" / L"Application" / L"chrome.exe");
+    }
+  }
+  for (const auto& candidate : candidates) {
+    if (std::filesystem::is_regular_file(candidate, ec)) return candidate;
+  }
+  return {};
+}
 
 std::wstring to_wide(std::string_view utf8) {
   if (utf8.empty()) return {};
@@ -45,6 +78,11 @@ struct Win32DesktopWindowState {
   std::vector<HWND> video_subviews;
   PROCESS_INFORMATION edge_app_process{};
   bool edge_process_started{false};
+  std::chrono::steady_clock::time_point edge_launch_steady{};
+  int hud_x{CW_USEDEFAULT};
+  int hud_y{CW_USEDEFAULT};
+  int hud_w{1280};
+  int hud_h{860};
 
   std::mutex pending_mutex;
   std::vector<DesktopVideoViewport> pending_viewports;
@@ -85,11 +123,12 @@ struct Win32DesktopWindowState {
     const int max_w = std::max<int>(1, client.right - client.left);
     const int max_h = std::max<int>(1, client.bottom - client.top);
 
-    // When the HUD runs in a companion Edge app window, automatically tile active native
-    // video streams across main_hwnd so the operator gets a crisp full-window GStreamer wall.
-    if (edge_process_started && native_active && !viewports.empty()) {
+    // On Win32, main_hwnd is always the dedicated GStreamer hardware video wall while the
+    // HUD runs in the companion app window; tile active streams cleanly across main_hwnd.
+    if (native_active && !viewports.empty()) {
       const std::size_t n = viewports.size();
-      const std::size_t cols = (n <= 1) ? 1 : 2;
+      const std::size_t cols =
+          (n <= 1) ? 1 : ((n == 2 && max_h * 5 >= max_w * 4) ? 1 : 2);
       const std::size_t rows = (n + cols - 1) / cols;
       const int cell_w = std::max<int>(1, max_w / static_cast<int>(cols));
       const int cell_h = std::max<int>(1, max_h / static_cast<int>(rows));
@@ -126,20 +165,61 @@ struct Win32DesktopWindowState {
   }
 
   bool launch_edge_app_shell(const std::string& url) {
-    const std::wstring args = L"msedge.exe --app=" + to_wide(url) +
-        L" --window-size=" + std::to_wstring(host->options().window_width) + L"," +
-        L"" + std::to_wstring(host->options().window_height);
-    std::vector<wchar_t> cmd(args.begin(), args.end());
-    cmd.push_back(L'\0');
-    STARTUPINFOW si{};
-    si.cb = sizeof(si);
-    if (CreateProcessW(
-            nullptr, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &edge_app_process)) {
-      edge_process_started = true;
-      return true;
+    const auto browser = find_chromium_app_browser();
+    if (!browser.empty()) {
+      std::error_code ec;
+      std::filesystem::path profile_dir;
+      const auto local_app_data = env_wide(L"LOCALAPPDATA");
+      if (!local_app_data.empty()) {
+        profile_dir = std::filesystem::path(local_app_data) / L"MineTeleop" / L"edge-shell";
+      } else {
+        profile_dir = std::filesystem::temp_directory_path(ec) / L"MineTeleop-edge-shell";
+      }
+      std::filesystem::create_directories(profile_dir, ec);
+
+      std::wstring args = L"\"" + browser.wstring() + L"\" --app=" + to_wide(url) +
+          L" --user-data-dir=\"" + profile_dir.wstring() + L"\"" +
+          L" --no-first-run --no-default-browser-check --disable-features=Translate" +
+          L" --window-size=" + std::to_wstring(hud_w) + L"," + std::to_wstring(hud_h);
+      if (hud_x != CW_USEDEFAULT && hud_y != CW_USEDEFAULT) {
+        args += L" --window-position=" + std::to_wstring(hud_x) + L"," + std::to_wstring(hud_y);
+      }
+      std::vector<wchar_t> cmd(args.begin(), args.end());
+      cmd.push_back(L'\0');
+      STARTUPINFOW si{};
+      si.cb = sizeof(si);
+      if (CreateProcessW(
+              browser.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &edge_app_process)) {
+        edge_process_started = true;
+        edge_launch_steady = std::chrono::steady_clock::now();
+        if (main_hwnd != nullptr) {
+          SetTimer(main_hwnd, kTimerMonitorShell, 500, nullptr);
+        }
+        return true;
+      }
     }
     std::string fallback_err;
     return mine_teleop::open_default_browser(url, fallback_err);
+  }
+
+  void poll_companion_shell() {
+    if (!edge_process_started || edge_app_process.hProcess == nullptr) return;
+    if (WaitForSingleObject(edge_app_process.hProcess, 0) != WAIT_OBJECT_0) return;
+    const auto alive_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - edge_launch_steady).count();
+    CloseHandle(edge_app_process.hProcess);
+    edge_app_process.hProcess = nullptr;
+    if (edge_app_process.hThread != nullptr) {
+      CloseHandle(edge_app_process.hThread);
+      edge_app_process.hThread = nullptr;
+    }
+    edge_process_started = false;
+    if (main_hwnd != nullptr) {
+      KillTimer(main_hwnd, kTimerMonitorShell);
+      if (alive_ms >= 2500) {
+        PostMessageW(main_hwnd, WM_CLOSE, 0, 0);
+      }
+    }
   }
 
   void shutdown() noexcept {
@@ -187,6 +267,9 @@ LRESULT CALLBACK desktop_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpa
     case WM_SIZE:
     case kWmApplyVideoLayout:
       if (state != nullptr) state->apply_pending_layout();
+      return 0;
+    case WM_TIMER:
+      if (wparam == kTimerMonitorShell && state != nullptr) state->poll_companion_shell();
       return 0;
     case WM_CLOSE:
       if (state != nullptr) state->shutdown();
@@ -311,15 +394,36 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show_cmd) {
 
     Win32DesktopWindowState state;
     state.host = &host;
+    int video_x = CW_USEDEFAULT;
+    int video_y = CW_USEDEFAULT;
+    int video_w = host.options().window_width;
+    int video_h = host.options().window_height;
+    RECT work{};
+    if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0) &&
+        (work.right - work.left) >= 1200 && (work.bottom - work.top) >= 700) {
+      const int total_w = work.right - work.left;
+      const int total_h = work.bottom - work.top;
+      video_x = work.left;
+      video_y = work.top;
+      video_w = std::max(560, (total_w * 46) / 100);
+      video_h = total_h;
+      state.hud_x = work.left + video_w;
+      state.hud_y = work.top;
+      state.hud_w = std::max(640, total_w - video_w);
+      state.hud_h = total_h;
+    } else {
+      state.hud_w = host.options().window_width;
+      state.hud_h = host.options().window_height;
+    }
     state.main_hwnd = CreateWindowExW(
         0,
         wc.lpszClassName,
         L"MineTeleop 原生视频视窗 (GStreamer)",
         WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-        CW_USEDEFAULT,
-        CW_USEDEFAULT,
-        host.options().window_width,
-        host.options().window_height,
+        video_x,
+        video_y,
+        video_w,
+        video_h,
         nullptr,
         nullptr,
         instance,
@@ -382,6 +486,10 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show_cmd) {
         {"event", "desktop_client_error"},
         {"platform", mine_teleop::platform_name()},
         {"error", error.what()}}.dump() << std::endl;
+    const LPWSTR cmd_line = GetCommandLineW();
+    if (cmd_line == nullptr || std::wstring_view(cmd_line).find(L"--smoke-test") == std::wstring_view::npos) {
+      MessageBoxW(nullptr, to_wide(error.what()).c_str(), L"MineTeleop 启动失败", MB_ICONERROR | MB_OK);
+    }
     return 2;
   }
 }
