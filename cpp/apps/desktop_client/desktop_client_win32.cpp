@@ -289,6 +289,10 @@ int run_smoke_test(DesktopClientHost& host, Win32DesktopWindowState& state) {
   if (page.status != 200 || page.body.find("/api/desktop/bridge.js") == std::string::npos) {
     throw std::runtime_error("desktop root page failed smoke check");
   }
+  const auto bridge = http.get(host.origin() + "/api/desktop/bridge.js");
+  if (bridge.status != 200 || bridge.body.size() < 15000) {
+    throw std::runtime_error("desktop bridge.js failed smoke check");
+  }
   const auto caps = http.get_json(host.origin() + "/api/desktop/capabilities");
   if (!caps.value("desktop_native_shell", false) || !caps.value("scene_3d_available", false)) {
     throw std::runtime_error("desktop capabilities or 3D scene assets unavailable");

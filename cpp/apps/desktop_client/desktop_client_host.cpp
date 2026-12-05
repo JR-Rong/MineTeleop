@@ -40,7 +40,8 @@ using namespace std::chrono_literals;
 constexpr std::size_t kMaxDesktopVideoViewports = 16;
 constexpr double kMaxViewportCoordinate = 20000.0;
 
-constexpr std::string_view kDesktopBridgeJavaScript = R"JS(
+constexpr std::string_view kDesktopBridgeJsParts[] = {
+R"JS(
 (() => {
   if (window.__mineTeleopDesktopBridgeInstalled) return;
   window.__mineTeleopDesktopBridgeInstalled = true;
@@ -205,7 +206,8 @@ constexpr std::string_view kDesktopBridgeJavaScript = R"JS(
       login = wrapped;
     }
   }
-
+)JS",
+R"JS(
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', () => {
       installEndpointSwitcher();
@@ -372,6 +374,8 @@ constexpr std::string_view kDesktopBridgeJavaScript = R"JS(
         lastSignature = '';
         schedulePublish();
       }
+)JS",
+R"JS(
     }
 
     if (typeof pollSignaling === 'function') {
@@ -533,11 +537,30 @@ constexpr std::string_view kDesktopBridgeJavaScript = R"JS(
     }
   }
 })();
-)JS";
+)JS",
+};
+
+std::string desktop_bridge_javascript() {
+  std::string out;
+  out.reserve(24576);
+  for (const auto part : kDesktopBridgeJsParts) {
+    out.append(part);
+  }
+  return out;
+}
 
 std::string env_value(const char* name) {
+#if defined(_WIN32)
+  char* buf = nullptr;
+  std::size_t len = 0;
+  if (_dupenv_s(&buf, &len, name) != 0 || buf == nullptr) return {};
+  std::string out(buf);
+  std::free(buf);
+  return out;
+#else
   const char* raw = std::getenv(name);
   return raw != nullptr ? std::string(raw) : std::string{};
+#endif
 }
 
 void set_env_var(const char* name, const std::string& value) {
@@ -680,14 +703,16 @@ void save_signaling_url_setting(const std::string& signaling_url) {
   out << Json{{"signaling_url", signaling_url}}.dump(2) << '\n';
 }
 
-std::string ensure_writable_log_path(const std::string& configured, const std::filesystem::path& exe_path) {
+std::filesystem::path ensure_writable_log_path(
+    const std::filesystem::path& configured,
+    const std::filesystem::path& exe_path) {
   if (configured.empty()) return configured;
   std::error_code ec;
   const std::string exe_str = exe_path.string();
   const bool inside_macos_app = exe_str.find(".app/Contents/MacOS") != std::string::npos;
-  const std::filesystem::path target(configured);
   if (!inside_macos_app) {
-    const auto parent = target.has_parent_path() ? target.parent_path() : std::filesystem::current_path();
+    const auto parent =
+        configured.has_parent_path() ? configured.parent_path() : std::filesystem::current_path(ec);
     std::filesystem::create_directories(parent, ec);
     if (!ec) {
       const auto probe = parent / ".mine_teleop_write_probe";
@@ -701,8 +726,10 @@ std::string ensure_writable_log_path(const std::string& configured, const std::f
   }
   const auto fallback_dir = user_desktop_log_dir();
   std::filesystem::create_directories(fallback_dir, ec);
-  const auto filename = target.has_filename() ? target.filename() : std::filesystem::path("control-browser-events.jsonl");
-  return (fallback_dir / filename).string();
+  const auto filename = configured.has_filename()
+      ? configured.filename()
+      : std::filesystem::path("control-browser-events.jsonl");
+  return fallback_dir / filename;
 }
 
 void configure_desktop_runtime_environment(const std::filesystem::path& exe_path) {
@@ -769,7 +796,7 @@ void configure_desktop_runtime_environment(const std::filesystem::path& exe_path
     const auto val = env_value(env_root);
     if (!val.empty()) gst_roots.emplace_back(val);
   }
-  gst_roots.emplace_back("C:\gstreamer\1.0\msvc_x86_64");
+  gst_roots.emplace_back("C:\\gstreamer\\1.0\\msvc_x86_64");
 
   for (const auto& root : gst_roots) {
     const auto plugins = root / "lib" / "gstreamer-1.0";
@@ -779,7 +806,7 @@ void configure_desktop_runtime_environment(const std::filesystem::path& exe_path
         : (std::filesystem::is_directory(root / "bin", ec) ? (root / "bin") : root);
     const std::string cur_path = env_value("PATH");
     set_env_var("PATH", bin_dir.string() + ";" + cur_path);
-    set_env_var("GST_PLUGIN_SYSTEM_PATH_1_0", "");
+    set_env_var("GST_PLUGIN_SYSTEM_PATH_1_0", plugins.string());
     set_env_var("GST_PLUGIN_PATH_1_0", plugins.string());
     const auto gio_modules = root / "lib" / "gio" / "modules";
     if (std::filesystem::is_directory(gio_modules, ec) && env_value("GIO_EXTRA_MODULES").empty()) {
@@ -2072,8 +2099,8 @@ DesktopClientHost::DesktopClientHost(
   } else if (options_.smoke_test) {
     config.browser_event_log_path.clear();
   } else {
-    config.browser_event_log_path =
-        ensure_writable_log_path(config.browser_event_log_path, options_.executable_path);
+    config.browser_event_log_path = ensure_writable_log_path(
+        config.browser_event_log_path, std::filesystem::path(options_.executable_path));
   }
   if (!options_.visual_assets_root.empty()) {
     config.visual_assets_root = options_.visual_assets_root;
@@ -2240,7 +2267,7 @@ void DesktopClientHost::update_video_layout(std::vector<DesktopVideoViewport> vi
 ServerResponse DesktopClientHost::handle_http(const HttpRequest& request) {
   if (request.method == "GET" && request.path == "/api/desktop/bridge.js") {
     auto response = ServerResponse::text(
-        200, std::string(kDesktopBridgeJavaScript), "text/javascript; charset=utf-8");
+        200, desktop_bridge_javascript(), "text/javascript; charset=utf-8");
     response.headers.emplace_back("Cache-Control", "no-store");
     return response;
   }

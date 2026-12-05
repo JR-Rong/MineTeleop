@@ -171,8 +171,11 @@ $Inspector = Join-Path $GstBin "gst-inspect-1.0.exe"
 if (Test-Path -LiteralPath $Inspector -PathType Leaf) {
   $TempInspect = Join-Path $OutputDir "_gst-inspect-check.exe"
   Copy-Item -LiteralPath $Inspector -Destination $TempInspect -Force
-  $env:GST_PLUGIN_SYSTEM_PATH_1_0 = ""
+  $env:GST_PLUGIN_SYSTEM_PATH_1_0 = Join-Path $OutputDir "lib\gstreamer-1.0"
   $env:GST_PLUGIN_PATH_1_0 = Join-Path $OutputDir "lib\gstreamer-1.0"
+  if (Test-Path -LiteralPath (Join-Path $OutputDir "gst-plugin-scanner.exe") -PathType Leaf) {
+    $env:GST_PLUGIN_SCANNER = Join-Path $OutputDir "gst-plugin-scanner.exe"
+  }
   try {
     foreach ($elem in @("webrtcbin", "nicesrc", "dtlssrtpenc", "sctpenc", "rtph264depay", "h264parse", "avdec_h264", "glimagesink")) {
       & $TempInspect $elem *> $null
