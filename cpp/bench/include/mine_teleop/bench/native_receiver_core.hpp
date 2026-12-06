@@ -476,6 +476,7 @@ struct Track {
   std::uint64_t decoded{}, consumed{}, unmatched_decode{}, unmatched_consume{};
   double first{}, last_decoded{}, last_consumed{};
   int stalls{};
+  std::atomic<int> frame_width{0}, frame_height{0};
   ~Track() { stop(); if (sink) gst_object_unref(sink); }
   void stop() { consumer.request_stop(); if (consumer.joinable()) consumer.join(); }
   static void remember(std::map<GstClockTime, double>& times, GstClockTime pts, double time) {
@@ -509,10 +510,24 @@ struct Track {
     if (buffer) { std::lock_guard lock(self.mutex); remember(self.compressed_at, GST_BUFFER_PTS(buffer), bench_now_ms()); }
     return GST_PAD_PROBE_OK;
   }
-  static GstPadProbeReturn raw(GstPad*, GstPadProbeInfo* info, gpointer data) {
+  static GstPadProbeReturn raw(GstPad* pad, GstPadProbeInfo* info, gpointer data) {
     auto& self = *static_cast<Track*>(data);
     auto* buffer = GST_PAD_PROBE_INFO_BUFFER(info);
     if (buffer) {
+      if (self.frame_width.load(std::memory_order_relaxed) <= 0 && pad) {
+        if (GstCaps* caps = gst_pad_get_current_caps(pad)) {
+          if (gst_caps_get_size(caps) > 0) {
+            const GstStructure* st_caps = gst_caps_get_structure(caps, 0);
+            int w = 0, h = 0;
+            if (st_caps && gst_structure_get_int(st_caps, "width", &w) &&
+                gst_structure_get_int(st_caps, "height", &h) && w > 0 && h > 0) {
+              self.frame_width.store(w, std::memory_order_relaxed);
+              self.frame_height.store(h, std::memory_order_relaxed);
+            }
+          }
+          gst_caps_unref(caps);
+        }
+      }
       const double now = bench_now_ms();
       std::lock_guard lock(self.mutex);
       ++self.decoded_buffers;
@@ -589,6 +604,8 @@ struct Track {
             {"rtp_unique_frames", rtp_timestamps.size()},
             {"first_rtp_ssrc", first_rtp_ssrc ? Json(*first_rtp_ssrc) : Json(nullptr)},
             {"other_rtp_ssrc_packets", other_rtp_ssrc_packets},
+            {"frame_width", frame_width.load(std::memory_order_relaxed)},
+            {"frame_height", frame_height.load(std::memory_order_relaxed)},
             {"decode_count", decode_ms.count}, {"decode_sum_ms", decode_ms.sum}};
   }
   void start(int stall_ms, std::function<void(const std::string&, GstSample*)> software_frame) {

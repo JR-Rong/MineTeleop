@@ -162,7 +162,7 @@ R"JS(
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ['class', 'style', 'hidden', 'open', 'data-state']
+      attributeFilter: ['class', 'style', 'hidden', 'open', 'data-state', 'data-layout-slot', 'data-frame-width', 'data-frame-height']
     });
   }
   function installEndpointSwitcher() {
@@ -360,10 +360,14 @@ R"JS(
         cameraView.configure(cameraIds);
       }
       const statusByCam = new Map();
+      const dimByCam = new Map();
       if (Array.isArray(healthCameras)) {
         for (const c of healthCameras) {
           if (c && c.camera_id) {
             statusByCam.set(c.camera_id, c.healthy ? 'live' : (c.decoded > 0 ? 'stale' : 'waiting'));
+            if (Number(c.frame_width) > 0 && Number(c.frame_height) > 0) {
+              dimByCam.set(c.camera_id, [Number(c.frame_width), Number(c.frame_height)]);
+            }
           }
         }
       }
@@ -378,6 +382,15 @@ R"JS(
         if (box) {
           const vid = box.querySelector('video');
           if (vid && vid.style.display !== 'none') vid.style.display = 'none';
+          const dims = dimByCam.get(id);
+          if (dims) {
+            const fw = String(dims[0]), fh = String(dims[1]);
+            if (box.dataset.frameWidth !== fw || box.dataset.frameHeight !== fh) {
+              box.dataset.frameWidth = fw;
+              box.dataset.frameHeight = fh;
+              changed = true;
+            }
+          }
           const ph = box.querySelector('.camera-placeholder');
           if (box.dataset.state !== st) {
             box.dataset.state = st;
@@ -1613,6 +1626,10 @@ struct DesktopClientHost::NativeSessionManager {
               found != counter_by_cam.end() ? found->second.value("decode_count", std::uint64_t{0}) : 0;
           const double decode_sum_ms =
               found != counter_by_cam.end() ? found->second.value("decode_sum_ms", 0.0) : 0.0;
+          const int frame_width =
+              found != counter_by_cam.end() ? found->second.value("frame_width", 0) : 0;
+          const int frame_height =
+              found != counter_by_cam.end() ? found->second.value("frame_height", 0) : 0;
 
           if (st.last_fps_sample_ms <= 0.0) {
             st.last_fps_sample_ms = now_ms;
@@ -1670,11 +1687,15 @@ struct DesktopClientHost::NativeSessionManager {
               {"age_ms", last_consumed_ms > 0.0 ? Json(std::round(age_ms)) : Json(nullptr)},
               {"reason", healthy ? "ok" : (!st.admitted ? "awaiting_frames" : "frame_stale")},
               {"consecutive_anomalies", st.consecutive_anomalies},
+              {"frame_width", frame_width},
+              {"frame_height", frame_height},
           });
 
           metric_streams.push_back(Json{
               {"camera_id", cid},
               {"fps", healthy ? st.fps : 0},
+              {"frame_width", frame_width},
+              {"frame_height", frame_height},
               {"frames_decoded", decoded},
               {"frames_dropped", 0},
               {"packets_lost", 0},
