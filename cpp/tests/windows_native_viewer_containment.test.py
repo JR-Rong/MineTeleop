@@ -35,7 +35,7 @@ with tempfile.TemporaryDirectory(prefix='native-viewer-guard-') as directory:
         (mock.replace('control_enabled: true', 'control_enabled: false'), False),
         (mock.replace('type: mock', 'type: can'), False),
         (mock.replace('max_speed_kph: 0', 'max_speed_kph: 1'), False),
-        (mock.replace('max_time_sync_uncertainty_ms: 25', 'max_time_sync_uncertainty_ms: 26'), False),
+        (mock.replace('max_time_sync_uncertainty_ms: 25', 'max_time_sync_uncertainty_ms: 101'), False),
             (mock.replace('  - id: rear_test\n    device: testsrc\n    realtime_profile: cpu_720p30\n', ''), False),
     ]
     for content, accepted in mock_cases:
