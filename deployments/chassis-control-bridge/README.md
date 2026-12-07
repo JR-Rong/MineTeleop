@@ -155,34 +155,16 @@ valid zero speed, N, all EPBs parked and manual VCU state, followed by an
 explicit new parallel-handshake request.
 
 Upgrade the vehicle-agent runtime and this bridge atomically. The current
-runtime requires
-ABI version 6, exact V4 and V3/V2 open-config struct-size matches, and
-`mine_teleop_chassis_open_v4` plus the additive
-`mine_teleop_chassis_apply_state_v2`; the runtime queries these capabilities before any CAN
-initialization. A V1/V2-only bridge fails closed instead of silently ignoring the
-physical ordinary-brake ceiling or interpreting the negative apply value as
-legacy deceleration.
-ABI version 6 also requires the immutable 88-byte runtime-control V1 and
-96-byte runtime-control V2 size queries, both versioned configure symbols, and
-`mine_teleop_chassis_clear_runtime_control_v1`; missing symbols or a wrong POD
-size are rejected before SocketCAN initialization. V1 accepts only legacy
-profile version 2 and retains the open-time rise rate. V2 accepts profile
-version 3 and carries the session rise rate. The same gate requires the
-16-byte stop-context V1 size query and `mine_teleop_chassis_set_stop_context_v1`;
-ABI 5 is rejected, so the runtime and bridge must be deployed together.
-`apply_state_v2` returns a fixed-size POD result in the same locked call. It
+runtime requires ABI version 6 and the single active ABI surface:
+`mine_teleop_chassis_open_v4` (with exact `open_config_v4_size`),
+`mine_teleop_chassis_configure_runtime_control_v3` (104-byte profile version 4),
+`mine_teleop_chassis_clear_runtime_control_v1`,
+`mine_teleop_chassis_apply_state_v3`, and
+`mine_teleop_chassis_set_stop_context_v1` (16-byte stop-context V1).
+Missing symbols or a wrong POD size are rejected before SocketCAN initialization.
+`apply_state_v3` returns a fixed-size POD result in the same locked call and
 distinguishes the D/R moving-or-stale gate from other rejected applies without
-exporting bridge log strings or requiring a racy last-error getter. The legacy
-`apply_state` symbol remains a fail-closed integer wrapper.
-The bridge continues to export `mine_teleop_chassis_open_v1`,
-`mine_teleop_chassis_open_v2`, and `mine_teleop_chassis_open_v3` for direct ABI
-callers and unit fixtures. V3 has no rise-rate field, so direct PID torque
-has no additional rise shaping; V4 uses the explicitly configured value, where
-zero also means immediate output.
-V1 deliberately disables traction because it cannot supply a validated
-local-PID safety configuration; V2 retains its legacy negative-deceleration
-apply semantics. These exports do not let an older vehicle-agent pass the
-global ABI-version-6 startup gate.
+exporting bridge log strings or requiring a racy last-error getter.
 
 Validate before service startup:
 
@@ -263,10 +245,10 @@ speed-control or braking acceptance.
 
 ### Automatic parking capabilities
 
-Current runtimes additionally require the 104-byte runtime-control V3 size query,
+Current runtimes require the converged ABI v6 surface: `mine_teleop_chassis_open_v4`,
+the 104-byte `mine_teleop_chassis_runtime_control_config_v3_size` query,
 `mine_teleop_chassis_configure_runtime_control_v3` (profile version 4), and
-`mine_teleop_chassis_apply_state_v3` with explicit operator activity. Legacy V1/V2
-POD layouts and symbols remain unchanged. Missing V3 capabilities fail before CAN opens.
+`mine_teleop_chassis_apply_state_v3` with explicit operator activity. Missing capabilities fail before CAN opens.
 The V4 profile first requests EPB release after handshake status 5 and waits
 for fresh release feedback from all four EPBs before requesting gear and actuator
 modes. Initial arming requests zero EHB pressure and suppresses steering/traction

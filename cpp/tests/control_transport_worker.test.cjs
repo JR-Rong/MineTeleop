@@ -149,4 +149,20 @@ test('old worker callbacks and diagnostic failures cannot affect a replacement a
     assert.equal(workers[1].messages.at(-1).type,'trace_ack');assert.equal(workers[0].terminated,true);actor.retire();
   } finally {global.location=originalLocation}
 });
+test('worker forwards exact DataChannel status wire JSON and updates view feedback before status callback',async()=>{
+  const f=fixture();
+  const stamp={protocol:transport.feedbackProtocol,enabled:true,epoch:2,from_epoch:1,path:'dc',media_attempt:'a',authority_issuer:'issuer',authority_epoch:7,status_floor:4};
+  f.reply(()=>({protocol:transport.protocol,enabled:true,transport:{epoch:2,path:'dc',revision:2},feedback_transport:stamp,
+    statuses:[{event:'vehicle_telemetry',control_status_seq:5,speed_mps:0,feedback_transport:stamp}]}));
+  await f.tick();
+  const wire='{"event":"vehicle_control_status","protocol":"'+transport.protocol+'","session_id":"s","feedback_transport":'+JSON.stringify(stamp)+',"status":{"event":"vehicle_telemetry","control_status_seq":5,"speed_mps":0.0}}';
+  f.channel.onmessage({data:wire});
+  await settle();
+  const withRaw=f.requests.find(r=>Array.isArray(r.body.vehicle_statuses_raw));
+  assert.ok(withRaw,'worker did not forward raw wire JSON for vehicle_control_status');
+  assert.deepEqual(withRaw.body.vehicle_statuses_raw,[wire]);
+  const statusMsg=f.messages.find(m=>m.type==='status');
+  assert.ok(statusMsg);
+  assert.deepEqual(statusMsg.feedback,stamp);
+});
 (async()=>{for(const {name,run} of tests){await run();console.log('PASS '+name)}})().catch(error=>{console.error(error);process.exitCode=1});

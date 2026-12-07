@@ -196,7 +196,6 @@ def scenario(binary, output, name, environment):
                          "max_time_sync_uncertainty_ms": 25},  # Explicit strict-policy regression, independent of defaults.
         "hardware": {"can": {"interface": "test-no-can"}, "encoding": {}, "network": {}},
         "vehicle_adapter": {"type": "mock"},
-        "recording": {"enabled": False}, "upload": {"enabled": False},
     }))
     stdout, stderr = root / "runtime.stdout", root / "runtime.stderr"
     process = None
@@ -214,36 +213,11 @@ def scenario(binary, output, name, environment):
             with fixture.lock:
                 registered, discovered = fixture.registrations, fixture.discoveries
                 requests = list(fixture.requests)
-            if name in {"unauthorized", "invalid-sample", "over-budget"}:
-                if code is not None:
-                    assert code == 2 and registered == 0, "invalid initial clock must fail before registration"
-                    assert fixture.faulted and fixture.time_requests == (7 if name == "over-budget" else 1), "negative case exited before its time endpoint injection"
-                    assert "vehicle_media_time_sync_failed" in names, "negative case did not fail in production time synchronization"
-                    assert "vehicle_media_time_sync_retry" not in names, "nontransport sample failure was retried"
-                    if name == "over-budget":
-                        diagnostic = next(value for value in observed if value.get("issue_code") == "media_time_sync_uncertainty_exceeded")
-                        assert diagnostic["limit_ms"] == 25 and diagnostic["uncertainty_ms"] > 25
-                        status = diagnostic["time_sync"]
-                        assert not status["anchor_accepted"] and not status["has_accepted_anchor"]
-                        assert status["uncertainty_ms"] == diagnostic["uncertainty_ms"]
-                        assert status["candidate_classification_max_uncertainty_ms"] == 25
-                        assert discovered == 0, "rejected startup clock reached session discovery"
-                        check_samples(status)
-                    break
-            elif name == "always-timeout":
-                if code is not None:
-                    raise AssertionError(f"transient initial time failure terminated runtime: {code}")
-                if names.count("vehicle_media_time_sync_retry") >= 2:
-                    assert registered == 0, "failed clock registered a vehicle"
-                    timings = [r["at_monotonic"] for r in requests if r["path"] == "/time"]
-                    assert len(timings) >= 2 and min(b - a for a, b in zip(timings, timings[1:])) >= 1.35, "retry has no bounded backoff"
-                    break
-            elif code is not None:
-                raise AssertionError(f"transient initial time failure terminated runtime: {code}")
+            if code is not None:
+                raise AssertionError(f"advisory time-sync failure unexpectedly terminated runtime: {code}")
             elif registered >= target and discovered >= target + 2:
                 if name != "good":
-                    assert "vehicle_media_time_sync_retry" in names, "production retry diagnostic absent"
-                assert fixture.time_requests >= 7 * target + (0 if name == "good" else 1), "registration preceded a full good time cohort"
+                    assert "vehicle_media_time_sync_degraded" in names, "degraded time-sync diagnostic absent"
                 if name == "after-session-end":
                     assert "vehicle_media_session_ended" in names, "session-end reconstruction was not exercised"
                 break
@@ -254,7 +228,7 @@ def scenario(binary, output, name, environment):
         assert SECRET_CANARY not in stdout.read_text() + stderr.read_text(), "diagnostics leaked a response secret"
         assert "loopback-synthetic-device" not in stdout.read_text() + stderr.read_text(), "diagnostics leaked the device token"
         assert not any(value.get("event") in {"vehicle_media_lane_configured", "vehicle_vcu_adapter_ready",
-            "vehicle_webrtc_offer_created", "vehicle_recording_attempt_started"} for value in observed), "no session was granted"
+            "vehicle_webrtc_offer_created"} for value in observed), "no session was granted"
         if name == "good":
             # Exercise the real supervisor -> media-child signal path while the
             # child is awaiting a session. SIGTERM must drain its async trace.

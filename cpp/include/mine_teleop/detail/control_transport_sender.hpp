@@ -36,6 +36,10 @@ class ControlTransportSender {
   void reset() { *this = {}; }
   void reset_feedback_comparison() { wss_.reset(); dc_.reset(); baseline_wss_ms_.reset(); }
   void set_data_channel_is_p2p(bool value) { dc_is_p2p_ = value; }
+  void set_tolerance_ms(int tolerance_ms) noexcept {
+    tolerance_ms_ = tolerance_ms > 0 ? tolerance_ms : 0;
+  }
+  [[nodiscard]] int tolerance_ms() const noexcept { return tolerance_ms_; }
   [[nodiscard]] ControlPath path() const { return stamp_.path; }
   [[nodiscard]] bool owns_dc_publication(const Json& payload) const {
     if (path() != ControlPath::DataChannel || !payload.is_object() ||
@@ -54,9 +58,11 @@ class ControlTransportSender {
   [[nodiscard]] const std::string& attempt() const { return stamp_.media_attempt; }
   [[nodiscard]] std::uint64_t revision() const { return revision_; }
 
-  void begin(ControlPath path, std::string attempt, std::int64_t now, int recovery_timeout_ms) {
+  void begin(ControlPath path, std::string attempt, std::int64_t now, int recovery_timeout_ms,
+             std::string_view reason = {}) {
     if (path == ControlPath::Wss && stamp_.path == ControlPath::DataChannel) {
       failed_trials_ = std::min(failed_trials_ + 1, kMaxTrialsPerAttempt);
+      if (!reason.empty()) last_fallback_reason_ = std::string(reason);
     }
     // A timed-out selection may already have committed at the vehicle. Try
     // retiring that epoch; an authenticated conflict result reconciles below.
@@ -95,12 +101,22 @@ class ControlTransportSender {
         dc_is_p2p_ && wss_.healthy(now), owner_epoch, now);
   }
   bool consider_dc(std::string_view attempt, std::int64_t now, int timeout_ms) {
+    const int stall_ms = stall_threshold_ms();
+    const int max_wss_age_ms = wss_unhealthy_age_ms();
     const bool unhealthy_wss = first_wss_sent_ms_ >= 0 && now >= first_wss_sent_ms_ &&
-        now - first_wss_sent_ms_ >= NativeControlAckRecovery::kStallMs &&
-        (last_wss_result_ms_ < 0 || now - last_wss_result_ms_ > NativeControlAckRecovery::kStallMs ||
-         last_wss_result_age_ms_ > NativeControlAckRecovery::kFreshAckMs);
+        now - first_wss_sent_ms_ >= stall_ms &&
+        (last_wss_result_ms_ < 0 || now - last_wss_result_ms_ > stall_ms ||
+         last_wss_result_age_ms_ > max_wss_age_ms);
     if (attempt.empty() || path() != ControlPath::Wss || holding_motion() ||
         (!dc_is_p2p_ && !wss_.healthy(now) && !unhealthy_wss)) return false;
+    if (!unhealthy_wss && last_accepted_gear_) {
+      for (const auto& pending : sent_) {
+        if (!pending.estop && pending.seq > last_accepted_gear_seq_ &&
+            pending.gear != *last_accepted_gear_) {
+          return false;
+        }
+      }
+    }
     // A voluntary upgrade retires the current input epoch. After any DC
     // trial, wait for a sustained neutral input while WSS still works.
     // The existing WSS failure trigger continues to admit a recovery trial.
@@ -131,12 +147,21 @@ class ControlTransportSender {
 
   // This only withdraws motion and requests a fenced WSS fallback. No queued
   // DC command can become ordinary WSS traffic by relabelling its epoch.
-  bool observe(bool dc_ready, std::string_view attempt, std::int64_t now, int timeout_ms) {
-    if (path() == ControlPath::DataChannel && ((!dc_ready || stamp_.media_attempt != attempt) ||
-        (last_dc_result_ms_ >= 0 && now - last_dc_result_ms_ > NativeControlAckRecovery::kStallMs) ||
-        (holding_motion() && now >= deadline_))) {
-      begin(ControlPath::Wss, {}, now, timeout_ms);
-      return true;
+  bool observe(bool dc_ready, std::string_view attempt, std::int64_t now, int timeout_ms,
+               std::string_view not_ready_detail = {}) {
+    if (path() == ControlPath::DataChannel) {
+      std::string detail_why;
+      if (!dc_ready) {
+        detail_why = not_ready_detail.empty() ? "dc_not_ready" : ("dc_not_ready:" + std::string(not_ready_detail));
+      }
+      const char* why = !dc_ready ? detail_why.c_str()
+          : (stamp_.media_attempt != attempt ? "media_attempt_changed"
+          : ((last_dc_result_ms_ >= 0 && now - last_dc_result_ms_ > stall_threshold_ms()) ? "dc_result_stall"
+          : ((holding_motion() && now >= deadline_) ? "holding_deadline" : nullptr)));
+      if (why != nullptr) {
+        begin(ControlPath::Wss, {}, now, timeout_ms, why);
+        return true;
+      }
     }
     return false;
   }
@@ -189,13 +214,19 @@ class ControlTransportSender {
     const bool admitted = result.at("transport_admitted").get<bool>();
     const bool accepted = result.at("accepted").get<bool>();
     const bool rearm = result.at("rearm_required").get<bool>();
-    if (current && admitted && !sent.estop) {
-      if (rearm && last_accepted_gear_) awaiting_neutral_ = true;
-      if (sent.fresh && accepted &&
-          (!awaiting_neutral_ || (sent.neutral && sent.gear == last_accepted_gear_ &&
-              age <= NativeControlAckRecovery::kFreshAckMs))) {
+    if (admitted && !sent.estop) {
+      if (current) {
+        if (rearm && last_accepted_gear_) awaiting_neutral_ = true;
+        if (sent.fresh && accepted &&
+            (!awaiting_neutral_ || (sent.neutral && sent.gear == last_accepted_gear_ &&
+                age <= NativeControlAckRecovery::kFreshAckMs))) {
+          last_accepted_gear_ = sent.gear;
+          last_accepted_gear_seq_ = std::max(last_accepted_gear_seq_, seq);
+          awaiting_neutral_ = false;
+        }
+      } else if (sent.fresh && accepted && seq > last_accepted_gear_seq_) {
         last_accepted_gear_ = sent.gear;
-        awaiting_neutral_ = false;
+        last_accepted_gear_seq_ = seq;
       }
     }
     if (current && sent.path == ControlPath::Wss) { last_wss_result_ms_ = now; last_wss_result_age_ms_ = age; }
@@ -207,7 +238,7 @@ class ControlTransportSender {
       last_dc_result_ms_ = std::max(last_dc_result_ms_,
           age <= NativeControlAckRecovery::kFreshAckMs ? now : sent.started);
       if (path() == ControlPath::DataChannel && !selecting_ &&
-          last_dc_result_ms_ >= 0 && now - last_dc_result_ms_ > NativeControlAckRecovery::kStallMs) {
+          last_dc_result_ms_ >= 0 && now - last_dc_result_ms_ > stall_threshold_ms()) {
         begin(ControlPath::Wss, {}, now, timeout_ms);
         receipt.boundary = true;
       }
@@ -224,6 +255,7 @@ class ControlTransportSender {
         age <= NativeControlAckRecovery::kFreshAckMs &&
         profile_blocked_dc_ && !profile_recovery_retry_used_) {
       failed_trials_ = 0;
+      next_trial_ms_ = std::min(next_trial_ms_, now);
       profile_blocked_dc_ = false;
       profile_recovery_retry_used_ = true;
     }
@@ -247,6 +279,7 @@ class ControlTransportSender {
         {"path", control_path_name(path())}, {"media_attempt", attempt()}, {"selecting", selecting_},
         {"qualifying", qualifying_}, {"dc_path_is_p2p", dc_is_p2p_}, {"revision", revision_}, {"retained_sends", sent_.size()},
         {"failed_dc_trials", failed_trials_}, {"dc_trial_limit", kMaxTrialsPerAttempt},
+        {"last_fallback_reason", last_fallback_reason_},
         {"mock_idle_reprobe_used", mock_idle_reprobe_used_},
         {"next_dc_trial_monotonic_ms", next_trial_ms_},
         {"wss_result_mean_ms", wss_.mean() ? Json(*wss_.mean()) : Json(nullptr)},
@@ -306,10 +339,23 @@ class ControlTransportSender {
   std::uint64_t remote_epoch_{0}, revision_{0}, last_result_seq_{0};
   std::int64_t deadline_{0}, last_dc_result_ms_{-1}, first_wss_sent_ms_{-1}, next_trial_ms_{0}, last_wss_result_ms_{-1}, last_wss_result_age_ms_{0};
   std::string trial_attempt_;
+  std::string last_fallback_reason_;
   std::deque<Sent> sent_;
   Health wss_, dc_;
   std::optional<double> baseline_wss_ms_;
+  [[nodiscard]] int stall_threshold_ms() const noexcept {
+    return tolerance_ms_ > 0
+        ? std::max<int>(tolerance_ms_, NativeControlAckRecovery::kStallMs)
+        : NativeControlAckRecovery::kStallMs;
+  }
+  [[nodiscard]] int wss_unhealthy_age_ms() const noexcept {
+    return tolerance_ms_ > 0
+        ? std::max<int>(tolerance_ms_, NativeControlAckRecovery::kFreshAckMs)
+        : NativeControlAckRecovery::kFreshAckMs;
+  }
+  int tolerance_ms_{0};
   std::optional<std::string> last_accepted_gear_;
+  std::uint64_t last_accepted_gear_seq_{0};
   bool awaiting_neutral_{false};
 };
 

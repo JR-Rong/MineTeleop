@@ -3,14 +3,23 @@ import argparse
 from pathlib import Path
 
 p = argparse.ArgumentParser()
-p.add_argument('--source', required=True)
+p.add_argument('--source', nargs='+', required=True)
 p.add_argument('--output', required=True)
 p.add_argument('--lease-cache-output')
 a = p.parse_args()
-source = Path(a.source).read_text()
+source = (
+    '\n'.join(Path(src).read_text() for src in a.source)
+    .replace('VehicleMediaRuntime::Impl::', '')
+    .replace('MediaSignalingClient::', '')
+)
 
 def method(name):
-    start = source.find(('  bool ' if name == 'cloud_control_authority_live_locked' else '  void ') + name + '(')
+    prefix = 'bool ' if name == 'cloud_control_authority_live_locked' else 'void '
+    start = source.find('\n' + prefix + name + '(')
+    if start >= 0:
+        start += 1
+    else:
+        start = source.find(prefix + name + '(')
     if start < 0:
         return ''
     depth = 0

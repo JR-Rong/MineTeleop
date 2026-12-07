@@ -1,106 +1,1406 @@
-body .app-shell{max-width:none;grid-template-rows:auto auto minmax(0,1fr)}
-body .workspace{grid-template-columns:minmax(0,60fr) minmax(0,26fr) clamp(220px,calc(14% - 2.8px),300px)}
-body .vehicle-overview{min-width:0;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:var(--surface)}
-body .operator-status-strip{border:0;border-radius:0;grid-template-columns:1.6fr repeat(5,minmax(0,1fr))}
-body .operator-status-item{padding:6px 10px}
-body .operator-status-item span{font-size:11px}
-body .operator-status-item strong{font-size:16px}
-body .can-feedback-panel{padding:5px 8px;border:0;border-top:1px solid var(--line);border-radius:0}
-body .can-feedback-heading{margin-bottom:4px}
-body .can-feedback-heading h2{font-size:11px}
-body .can-feedback-body{display:block}
-body .wheel-feedback-grid{grid-template-columns:repeat(8,minmax(0,1fr));gap:5px}
-body .wheel-feedback{padding:5px 6px}
-body .feedback-title{font-size:11px;gap:4px}
-body .feedback-title>span{font-size:10px}
-body .wheel-feedback .feedback-values{display:flex;flex-direction:column;gap:2px}
-body .wheel-feedback .feedback-value{display:flex;justify-content:space-between;gap:4px}
-body .feedback-value span{font-size:10px}
-body .feedback-value strong{font-size:11px;font-weight:500}
-body .steering-feedback-grid{display:flex;gap:14px;align-items:center;margin-top:5px}
-body .steering-feedback{display:flex;gap:9px;align-items:center;border:0;padding:0;background:none}
-body .steering-feedback .feedback-values{display:flex;gap:10px;margin:0}
-body .steering-feedback .feedback-value{display:flex;gap:5px}
-body .vehicle-state .can-summary{grid-template-columns:1fr 1fr;margin:0}
-body .vehicle-state .can-summary-item:nth-child(-n+2){display:none}
-body .vehicle-state .can-summary-item span{font-size:10px}
-body .vehicle-state .can-summary-item strong{font-size:11px;white-space:normal;overflow-wrap:anywhere}
-body .visual-stage{grid-template-rows:auto auto minmax(0,1fr) auto}
-body .visual-stage>.camera-toolbar{grid-row:1}
-body .visual-stage>#estop-status,body .visual-stage>#control-recovery-status{grid-row:2}
-body .visual-stage>#cameras{grid-row:3;grid-template-rows:repeat(var(--camera-rows,3),minmax(0,1fr))}
-body .visual-stage>#status{grid-row:4}
-body .camera-toolbar{display:flex;align-items:center;gap:8px;min-height:39px;font-size:12px}
-body .camera-toolbar button{font-size:11px;padding:5px 7px}
-body .camera-layout-active{margin-left:auto;color:var(--accent)}
-body button:disabled{opacity:.5;cursor:default}
-body .scene-panel{display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--surface);border:1px solid var(--line);border-radius:8px;overflow:hidden}
-body .scene-heading{display:flex;align-items:center;justify-content:space-between;gap:5px;padding:8px;border-bottom:1px solid var(--line)}
-body .scene-heading h2{font-size:14px;margin:0}
-body .scene-heading button{font-size:11px;padding:5px 8px}
-body .scene-view-status{padding:5px 8px;color:var(--muted);font-size:11px;min-height:25px}
-body .scene-canvas{flex:1;min-height:0;min-width:0;position:relative;touch-action:none}
-body .scene-canvas canvas{position:absolute;inset:0;display:block;width:100%;height:100%;cursor:grab}
-body .scene-canvas canvas:active{cursor:grabbing}
-body .scene-status{padding:6px 8px;color:var(--muted);font-size:11px;border-top:1px solid var(--line)}
-body .sidebar{display:grid;grid-template-rows:auto auto auto minmax(140px,1fr);gap:7px;overflow:auto;padding:0}
-body #monitor-panel{min-height:0;overflow:auto}
-body .side-section{padding:8px}
-body .sidebar .key-help{display:none}
-body .keyboard-grid{grid-template-columns:repeat(3,36px);grid-template-rows:repeat(2,27px);gap:3px;margin:3px 0}
-body .keycap{font-size:13px}
-body .brake-keys{margin:4px 0;gap:4px}
-body .brake-key{height:24px;font-size:10px}
-body .control-readouts{display:none}
-body .gate-copy{font-size:10px;line-height:1.3;margin-bottom:5px}
-body .section-heading{margin-bottom:5px}
-body .section-heading h2{font-size:12px}
-body .status-chip{font-size:10px}
-body #vcu-status{font-size:10px}
-body .sidebar .section-heading{flex-wrap:wrap}
-body .limit-inline strong{min-width:0;overflow-wrap:anywhere}
-@media(max-height:800px) and (min-width:1101px){
- body .side-section{padding:5px 7px}
- body .vehicle-state .can-summary-item{padding:2px 4px}
- body .vehicle-state .can-summary-item span{font-size:9px}
- body .vehicle-state .can-summary-item strong{font-size:10px}
- body .keyboard-grid{grid-template-rows:repeat(2,23px)}
- body .last-input{min-height:12px;font-size:10px}
- body .can-feedback-heading{display:none}
- body .operator-status-item{padding:4px 7px}
- body .operator-status-item span{font-size:10px}
- body .operator-status-item strong{font-size:14px}
- body .feedback-title{font-size:10px}
- body .wheel-feedback{padding:3px 5px}
- body .feedback-value strong,body .feedback-value span{font-size:10px}
- body .limit-inline{font-size:9px;margin-bottom:3px}
-}
-@media(max-width:1100px){
- html,body{overflow:auto;height:auto}
- body .app-shell{height:auto;min-height:100svh}
- body .workspace{grid-template-columns:minmax(0,60fr) minmax(0,26fr);grid-template-rows:560px auto}
- body .sidebar{grid-column:1/-1;grid-template-columns:1fr 1fr;grid-template-rows:auto;overflow:visible}
- body #monitor-panel{overflow:visible}
- body .wheel-feedback-grid{grid-template-columns:repeat(4,minmax(0,1fr))}
- body .steering-feedback-grid{flex-wrap:wrap}
- body .topbar{flex-wrap:wrap}
- body .auth{justify-content:flex-start}
-}
-@media(max-width:720px){
- body .workspace{grid-template-columns:1fr;grid-template-rows:540px 420px auto}
- body .sidebar{grid-template-columns:1fr}
- body .operator-status-strip{position:static;grid-template-columns:repeat(3,minmax(0,1fr))}
- body .visual-stage>.grid{grid-template-columns:repeat(2,minmax(0,1fr));overflow:hidden}
- body .feedback-title{flex-direction:column}
- body .wheel-feedback .feedback-value{flex-wrap:wrap}
- body .camera-toolbar{flex-wrap:wrap}
- body .operator-status-item strong{font-size:13px;white-space:normal;overflow:visible}
+/* MineTeleop Teleop Cockpit Layout & Token Stylesheet (v1.0 signed) */
+:root {
+  color-scheme: dark;
+
+  /* Surface & Canvas */
+  --color-bg-canvas: #05090f;
+  --color-bg-panel: #0b121c;
+  --color-bg-elevated: #101a28;
+  --color-bg-header: #080f18;
+  --color-bg-toolbar: #0c1522;
+  --color-bg-video: #05090f;
+  --color-bg-key: #132031;
+  --color-bg-key-active: #163a50;
+  --color-bg-scrim: rgba(3, 7, 13, 0.76);
+
+  /* Borders & Hairlines */
+  --color-border-subtle: #182638;
+  --color-border-strong: #273e59;
+  --color-border-focus: #38bdf8;
+
+  /* Text Hierarchy */
+  --color-text-primary: #eef4fb;
+  --color-text-secondary: #adc0d6;
+  --color-text-muted: #7b92ad;
+  --color-text-inverse: #041019;
+
+  /* Semantic Signal Colors */
+  --color-accent: #2dd4bf;
+  --color-accent-dim: rgba(45, 212, 191, 0.14);
+  --color-ok: #22c55e;
+  --color-ok-bg: rgba(34, 197, 94, 0.14);
+  --color-ok-border: rgba(34, 197, 94, 0.45);
+  --color-warn: #f59e0b;
+  --color-warn-bg: rgba(245, 158, 11, 0.15);
+  --color-warn-border: rgba(245, 158, 11, 0.48);
+  --color-danger: #ef4444;
+  --color-danger-strong: #dc2626;
+  --color-danger-bg: rgba(239, 68, 68, 0.16);
+  --color-danger-border: rgba(239, 68, 68, 0.55);
+
+  /* Legacy Variable Bridge for console_page.html Base Rules */
+  --bg: var(--color-bg-canvas);
+  --surface: var(--color-bg-panel);
+  --surface-2: var(--color-bg-elevated);
+  --line: var(--color-border-subtle);
+  --text: var(--color-text-primary);
+  --muted: var(--color-text-muted);
+  --accent: var(--color-accent);
+  --ok: var(--color-ok);
+  --warn: var(--color-warn);
+  --critical: var(--color-danger);
+
+  /* Typography (<= 2 families, >= 12px) */
+  --font-sans: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "SFMono-Regular", "Menlo", "Consolas", monospace;
+
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-base: 14px;
+  --text-lg: 16px;
+  --text-xl: 22px;
+
+  /* 4pt Precision Spacing Scale */
+  --space-0: 0px;
+  --space-px: 1px;
+  --space-0-5: 2px;
+  --space-1: 4px;
+  --space-1-5: 6px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+
+  /* Sharp Industrial Radius Scale (0 / 2 / 4px max) */
+  --radius-none: 0px;
+  --radius-xs: 2px;
+  --radius-sm: 4px;
+
+  /* Shadows & Z-Index */
+  --shadow-modal: 0 16px 48px rgba(0, 0, 0, 0.75);
+  --z-base: 1;
+  --z-header: 10;
+  --z-modal: 50;
+
+  /* Motion */
+  --duration-fast: 120ms;
+  --duration-base: 160ms;
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+
+  /* Dynamic Exact-Pixel Stage Variables */
+  --stage-col-w: 920px;
+  --stage-w: 920px;
+  --stage-h: 600px;
+  --b2-row-h: 380px;
 }
 
-/* Keep configured camera slots stable while their streams connect or recover. */
-body .visual-stage>#cameras{grid-template-columns:repeat(var(--camera-columns,2),minmax(0,1fr))}
-body #cameras[data-camera-count="3"]>.camera:first-child{grid-column:1/-1}
-body .camera-placeholder{position:absolute;inset:0;display:grid;place-items:center;padding:32px 12px 12px;background:#020617;color:var(--muted);font-size:13px;text-align:center}
-body .camera-placeholder[hidden]{display:none}
-body .camera[data-state="stale"],body .camera[data-state="offline"]{border-color:#b7791f}
-body .camera[data-state="stale"] .camera-placeholder,body .camera[data-state="offline"] .camera-placeholder{color:#fbbf24}
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --duration-fast: 0ms;
+    --duration-base: 0ms;
+  }
+}
+
+html, body {
+  margin: var(--space-0);
+  padding: var(--space-0);
+  width: 100%;
+  height: 100%;
+  background: var(--color-bg-canvas);
+  color: var(--color-text-primary);
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  line-height: 1.35;
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+
+body .app-shell {
+  width: 100%;
+  height: 100svh;
+  max-height: 100svh;
+  max-width: none;
+  margin: var(--space-0);
+  padding: var(--space-0);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0);
+  overflow: hidden;
+  background: var(--color-bg-canvas);
+}
+
+body button,
+body input,
+body select {
+  font-family: var(--font-sans);
+  font-size: var(--text-xs);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-xs);
+  background: var(--color-bg-elevated);
+  color: var(--color-text-primary);
+  padding: var(--space-1) var(--space-2);
+  transition: background var(--duration-fast) var(--ease-out), border-color var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out);
+}
+
+body button:hover:not(:disabled) {
+  border-color: var(--color-accent);
+}
+
+body button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+body button:focus-visible,
+body input:focus-visible,
+body select:focus-visible,
+body main:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: var(--space-px);
+}
+
+/* ---------------- Top Cockpit Header & User Layout Switcher ---------------- */
+body .topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-height: 34px;
+  padding: var(--space-0-5) var(--space-2);
+  background: var(--color-bg-header);
+  border-bottom: 1px solid var(--color-border-subtle);
+  z-index: var(--z-header);
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+
+body .brand {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  flex-shrink: 0;
+}
+
+body .brand::before {
+  content: "";
+  width: 4px;
+  height: 16px;
+  background: var(--color-accent);
+  border-radius: var(--radius-none);
+  flex-shrink: 0;
+}
+
+body .brand h1 {
+  margin: var(--space-0);
+  font-size: var(--text-base);
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: var(--color-text-primary);
+  white-space: nowrap;
+}
+
+/* Deduplicate keyboard shortcut prose from topbar (shown inline in #keyboard-panel) */
+body .brand p {
+  display: none;
+}
+
+body .layout-switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0-5);
+  padding: var(--space-0-5);
+  background: var(--color-bg-canvas);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-xs);
+}
+
+body .layout-switch-label {
+  padding: var(--space-0) var(--space-1-5);
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+  white-space: nowrap;
+}
+
+body .layout-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: 24px;
+  padding: var(--space-0) var(--space-2);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-xs);
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+body .layout-btn:hover:not(:disabled) {
+  color: var(--color-text-primary);
+  background: var(--color-bg-elevated);
+  border-color: transparent;
+}
+
+body .layout-btn[aria-pressed="true"] {
+  background: var(--color-accent-dim);
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+  font-weight: 600;
+}
+
+body .auth {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-1);
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+
+body .auth[hidden] {
+  display: none;
+}
+
+body .auth label {
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+  white-space: nowrap;
+}
+
+body #session-panel > label[for="vehicle"],
+body #session-panel > .auth-expiry {
+  display: none;
+}
+
+body .auth input,
+body .auth select,
+body .auth button {
+  height: 26px;
+  padding: var(--space-0) var(--space-2);
+}
+
+body .auth input {
+  width: 150px;
+}
+
+body .auth select {
+  max-width: 220px;
+}
+
+body .auth .danger {
+  background: var(--color-danger-strong);
+  border-color: var(--color-danger);
+  color: var(--color-text-primary);
+  font-weight: 700;
+  padding: var(--space-0) var(--space-3);
+}
+
+body .auth .danger:hover:not(:disabled) {
+  background: var(--color-danger);
+  border-color: var(--color-text-primary);
+}
+
+body #webrtc {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: var(--space-0) var(--space-2);
+  border-radius: var(--radius-xs);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  border: 1px solid var(--color-ok-border);
+  background: var(--color-ok-bg);
+  color: var(--color-ok);
+  white-space: nowrap;
+}
+
+body #webrtc.warn {
+  border-color: var(--color-warn-border);
+  background: var(--color-warn-bg);
+  color: var(--color-warn);
+}
+
+body #webrtc.critical {
+  border-color: var(--color-danger-border);
+  background: var(--color-danger-bg);
+  color: var(--color-danger);
+}
+
+body .auth-expiry {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* ---------------- Top Safety & Recovery Alert Banner Stack ---------------- */
+body .alert-banner-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  padding: var(--space-1) var(--space-3);
+  background: var(--color-bg-header);
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+
+body .alert-banner-stack:not(:has(> :not([hidden]))) {
+  display: none;
+}
+
+body .estop-banner {
+  margin: var(--space-0);
+  padding: var(--space-1-5) var(--space-3);
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--color-danger-border);
+  background: var(--color-danger-bg);
+  color: var(--color-text-primary);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+body .estop-banner.recovery-banner {
+  border-color: var(--color-warn-border);
+  background: var(--color-warn-bg);
+  color: var(--color-text-primary);
+}
+
+/* ---------------- Main Cockpit 3-Mode Grid ---------------- */
+body .cockpit-main {
+  flex: 1 1 0%;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  gap: var(--space-0-5);
+  padding: var(--space-0-5);
+  overflow: hidden;
+  background: var(--color-bg-canvas);
+}
+
+body .app-shell[data-cockpit-layout="a"] .cockpit-main,
+body .app-shell[data-cockpit-layout="b1"] .cockpit-main {
+  grid-template-columns: var(--stage-col-w) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "cams side"
+    "can  can";
+}
+
+body .app-shell[data-cockpit-layout="b2"] .cockpit-main {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: var(--b2-row-h) minmax(0, 1fr) auto;
+  grid-template-areas:
+    "cams"
+    "side"
+    "can";
+}
+
+/* ---------------- Camera Stage & Native Sublayer Safe Viewports ---------------- */
+body .visual-stage {
+  grid-area: cams;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--color-bg-canvas);
+}
+
+body .visual-stage > #cameras {
+  position: relative;
+  width: var(--stage-w);
+  height: var(--stage-h);
+  min-width: 0;
+  min-height: 0;
+  display: block;
+  overflow: visible;
+  flex-shrink: 0;
+}
+
+body .visual-stage > #cameras[data-camera-count="0"] {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+body .empty-stage {
+  width: 100%;
+  height: 100%;
+  min-height: 220px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--color-bg-panel);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-xs);
+  color: var(--color-text-muted);
+  font-size: var(--text-base);
+}
+
+/* Pure rectangular video box: 0px radius, exact native aspect ratio, external header strip at top:-24px */
+body .visual-stage > #cameras > .camera {
+  position: absolute;
+  background: var(--color-bg-video);
+  border: none;
+  border-radius: var(--radius-none);
+  overflow: visible;
+}
+
+body .visual-stage > #cameras > .camera::before {
+  content: "";
+  position: absolute;
+  inset: calc(0px - var(--space-6) - var(--space-px)) calc(0px - var(--space-px)) calc(0px - var(--space-px)) calc(0px - var(--space-px));
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-none);
+  pointer-events: none;
+  z-index: var(--z-base);
+}
+
+body .visual-stage > #cameras > .camera[data-highlight="true"]::before {
+  border-color: var(--color-accent);
+}
+
+body .visual-stage > #cameras > .camera > .label {
+  position: absolute;
+  top: -24px;
+  left: var(--space-0);
+  right: var(--space-0);
+  height: 24px;
+  padding: var(--space-0) var(--space-2);
+  background: var(--color-bg-header);
+  border-bottom: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-none);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1-5);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--color-text-primary);
+  z-index: var(--z-base);
+}
+
+body .cam-label-left {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+}
+
+body .cam-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-sm);
+  background: var(--color-ok);
+  flex-shrink: 0;
+}
+
+body .camera[data-state="waiting"] .cam-dot,
+body .camera[data-state="stale"] .cam-dot {
+  background: var(--color-warn);
+}
+
+body .camera[data-state="offline"] .cam-dot {
+  background: var(--color-danger);
+}
+
+body .cam-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+body .cam-label-right {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex-shrink: 0;
+}
+
+body .cam-meta-tag {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: 400;
+  color: var(--color-text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+body .cam-pin-btn {
+  height: 18px;
+  padding: var(--space-0) var(--space-1-5);
+  background: var(--color-bg-elevated);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-xs);
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  line-height: 1;
+  cursor: pointer;
+}
+
+body .cam-pin-btn[data-active="true"] {
+  background: var(--color-accent-dim);
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+
+body .cam-pin-btn[hidden] {
+  display: none;
+}
+
+body .visual-stage > #cameras > .camera > video {
+  position: absolute;
+  inset: var(--space-0);
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+body .visual-stage > #cameras > .camera > .camera-placeholder {
+  position: absolute;
+  inset: var(--space-0);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--color-bg-panel);
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  font-weight: 600;
+}
+
+body .visual-stage > #cameras > .camera > .camera-placeholder[hidden] {
+  display: none;
+}
+
+body .visual-stage > #cameras > .infill-card {
+  position: absolute;
+  background: var(--color-bg-panel);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-xs);
+  display: flex;
+  flex-direction: column;
+}
+
+/* ---------------- Right / Lower Cockpit Side Container ---------------- */
+body .cockpit-side {
+  grid-area: side;
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  gap: var(--space-0-5);
+}
+
+body .app-shell[data-cockpit-layout="a"][data-wide-right="false"] .cockpit-side,
+body .app-shell[data-cockpit-layout="b1"][data-wide-right="false"] .cockpit-side {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(96px, 1fr) auto;
+  grid-template-areas:
+    "drive"
+    "scene"
+    "ops";
+}
+
+body .app-shell[data-cockpit-layout="a"][data-wide-right="true"] .cockpit-side,
+body .app-shell[data-cockpit-layout="b1"][data-wide-right="true"] .cockpit-side {
+  grid-template-columns: minmax(0, 1fr) 432px;
+  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-areas:
+    "scene drive"
+    "scene ops";
+}
+
+body .app-shell[data-cockpit-layout="b2"] .cockpit-side {
+  grid-template-columns: 300px minmax(200px, 1fr) minmax(460px, 1.4fr);
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-areas: "drive scene ops";
+}
+
+/* ---------------- Compact 3x2 Unclipped Driving Telemetry Card ---------------- */
+body .drive-card-wrap {
+  grid-area: drive;
+  min-width: 0;
+  background: var(--color-bg-panel);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-xs);
+  display: flex;
+  flex-direction: column;
+}
+
+body .cockpit-card-head {
+  height: 22px;
+  padding: var(--space-0) var(--space-2);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  background: var(--color-bg-header);
+  border-bottom: 1px solid var(--color-border-subtle);
+  flex-shrink: 0;
+}
+
+body .cockpit-card-head h2 {
+  margin: var(--space-0);
+  font-size: var(--text-xs);
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: var(--color-text-primary);
+  white-space: nowrap;
+}
+
+body .cockpit-card-tag {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+body .operator-status-strip {
+  padding: var(--space-1) var(--space-1-5);
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-1);
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-none);
+  flex: 1;
+  align-content: center;
+}
+
+body .operator-status-item {
+  padding: var(--space-0-5) var(--space-1-5);
+  background: var(--color-bg-elevated);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-xs);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: var(--space-0);
+  min-width: 0;
+}
+
+body .operator-status-item span {
+  margin: var(--space-0);
+  font-size: var(--text-xs);
+  line-height: 1.15;
+  color: var(--color-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+body .operator-status-item strong {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--color-text-primary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+body .operator-status-strip > .operator-status-item:nth-child(1) strong,
+body .operator-status-strip > .operator-status-item:nth-child(2) strong {
+  font-size: var(--text-base);
+}
+
+body .operator-status-item.active strong {
+  color: var(--color-accent);
+}
+
+/* ---------------- 3D Haul Truck Scene Card ---------------- */
+body .scene-panel {
+  grid-area: scene;
+  min-width: 0;
+  min-height: 96px;
+  background: var(--color-bg-panel);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-xs);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+body .scene-heading {
+  height: 26px;
+  padding: var(--space-0) var(--space-2);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  background: var(--color-bg-header);
+  border-bottom: 1px solid var(--color-border-subtle);
+  flex-shrink: 0;
+}
+
+body .scene-heading h2 {
+  margin: var(--space-0);
+  font-size: var(--text-xs);
+  font-weight: 700;
+  color: var(--color-text-primary);
+}
+
+body .scene-heading-right {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+
+body .scene-view-status {
+  padding: var(--space-0);
+  min-height: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--color-accent);
+  white-space: nowrap;
+}
+
+body .scene-heading button {
+  height: 20px;
+  padding: var(--space-0) var(--space-1-5);
+  font-size: var(--text-xs);
+}
+
+body .scene-canvas {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  position: relative;
+  touch-action: none;
+}
+
+body .scene-canvas canvas {
+  position: absolute;
+  inset: var(--space-0);
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+}
+
+body .scene-status {
+  height: 22px;
+  padding: var(--space-0) var(--space-2);
+  display: flex;
+  align-items: center;
+  background: var(--color-bg-header);
+  border-top: 1px solid var(--color-border-subtle);
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 0;
+}
+
+/* ---------------- Flat Single-Page Operations & Prompts Sidebar (Zero Scroll) ---------------- */
+body .sidebar {
+  grid-area: ops;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  overflow: hidden;
+  padding: var(--space-0);
+}
+
+body .app-shell[data-cockpit-layout="b2"] .sidebar {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-content: start;
+  gap: var(--space-0-5);
+}
+
+body .side-section {
+  background: var(--color-bg-panel);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-xs);
+  padding: var(--space-1) var(--space-1-5);
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+body .side-section[hidden] {
+  display: none;
+}
+
+body .section-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1-5);
+  margin-bottom: var(--space-1);
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+
+body .section-heading h2 {
+  margin: var(--space-0);
+  font-size: var(--text-xs);
+  font-weight: 700;
+  color: var(--color-text-primary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+body .status-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--space-0) var(--space-1-5);
+  height: 18px;
+  border-radius: var(--radius-xs);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  background: var(--color-bg-elevated);
+  border: 1px solid var(--color-border-strong);
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+body .status-chip.ok,
+body strong.ok {
+  color: var(--color-ok);
+  border-color: var(--color-ok-border);
+  background: var(--color-ok-bg);
+}
+
+body .status-chip.warn,
+body strong.warn,
+body .gate-copy.warn {
+  color: var(--color-warn);
+}
+
+body .status-chip.critical,
+body strong.critical,
+body .gate-copy.critical {
+  color: var(--color-danger);
+}
+
+/* Compact Horizontal Keyboard Panel + Preserved .key-help & #last-keyboard-event */
+body .sidebar .key-help {
+  display: block;
+  margin: var(--space-0);
+  font-size: var(--text-xs);
+  line-height: 1.2;
+  color: var(--color-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  flex: 1;
+  text-align: right;
+}
+
+body .keyboard-compact-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-1-5);
+  align-items: center;
+}
+
+body .keyboard-right-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  min-width: 0;
+}
+
+body .keyboard-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 36px);
+  grid-template-rows: repeat(2, 18px);
+  justify-content: center;
+  gap: var(--space-0-5);
+  margin: var(--space-0);
+}
+
+body .keycap {
+  background: var(--color-bg-key);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-xs);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-0-5);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1;
+  color: var(--color-text-secondary);
+}
+
+body .keycap small {
+  font-size: var(--text-xs);
+}
+
+body .keycap[aria-pressed="true"] {
+  background: var(--color-bg-key-active);
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+  font-weight: 700;
+}
+
+body .brake-keys {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-1);
+  margin: var(--space-0);
+}
+
+body .brake-key {
+  height: 18px;
+  font-size: var(--text-xs);
+}
+
+body .last-input {
+  display: block;
+  height: 18px;
+  line-height: 16px;
+  padding: var(--space-0) var(--space-1-5);
+  background: var(--color-bg-elevated);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-xs);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+body .control-readouts {
+  display: none;
+}
+
+/* Streamlined VCU Handshake & Session Limits Panel */
+body .vcu-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+body .limit-inline {
+  margin: var(--space-0);
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: var(--space-1-5);
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+  min-width: 0;
+}
+
+body .limit-inline > span {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+body .limit-inline strong {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+body .gate-copy {
+  margin: var(--space-1) var(--space-0) var(--space-0) var(--space-0);
+  padding: var(--space-0-5) var(--space-1-5);
+  background: var(--color-bg-elevated);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-xs);
+  font-size: var(--text-xs);
+  line-height: 1.3;
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+body #vcu-panel[data-vcu-unsupported="true"] .side-actions,
+body #vcu-panel[data-gate-redundant="true"] .gate-copy {
+  display: none;
+}
+
+body .side-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex-shrink: 0;
+}
+
+body .side-actions button {
+  height: 20px;
+  padding: var(--space-0) var(--space-1-5);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+/* Compact 4x2 Vehicle Interlock Summary (Deduplicated Speed, Gear, and VCU State) */
+body .vehicle-state .can-summary {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-0-5);
+  margin: var(--space-0);
+}
+
+body .vehicle-state .can-summary-item:nth-child(-n+2),
+body .vehicle-state .can-summary-item:nth-child(5) {
+  display: none;
+}
+
+body .vehicle-state .can-summary-item:last-child {
+  grid-column: span 2;
+}
+
+body .vehicle-state .can-summary-item {
+  padding: var(--space-0-5) var(--space-1);
+  background: var(--color-bg-elevated);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-xs);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0);
+  min-width: 0;
+}
+
+body .vehicle-state .can-summary-item span {
+  font-size: var(--text-xs);
+  line-height: 1.15;
+  color: var(--color-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+body .vehicle-state .can-summary-item strong {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.2;
+  font-weight: 600;
+  color: var(--color-text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Streamlined 4x1 Runtime Diagnostics (Deduplicated Vehicle/Session/Video/RTT/Table) */
+body .metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-0-5);
+  margin-bottom: var(--space-1);
+}
+
+body .metric[data-dup-metric="true"] {
+  display: none;
+}
+
+body .metric {
+  padding: var(--space-0-5) var(--space-1);
+  background: var(--color-bg-elevated);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-xs);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0);
+  min-width: 0;
+}
+
+body .metric span {
+  font-size: var(--text-xs);
+  line-height: 1.15;
+  color: var(--color-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+body .metric strong {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.2;
+  color: var(--color-text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+body .alerts {
+  margin-bottom: var(--space-0);
+  padding: var(--space-0-5) var(--space-1-5);
+  background: var(--color-bg-elevated);
+  border: 1px solid var(--color-warn-border);
+  border-radius: var(--radius-xs);
+  font-size: var(--text-xs);
+  line-height: 1.25;
+  color: var(--color-text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Hide duplicate 5-col camera table; live per-camera FPS/latency is shown directly on camera headers */
+body #monitor-panel table {
+  display: none;
+}
+
+/* ---------------- Permanent Full-Width Bottom 8-Wheel & 4-Axle CAN Bar ---------------- */
+body .cockpit-main > #can-feedback-panel,
+body .cockpit-main > #can-feedback-panel[hidden] {
+  grid-area: can;
+  display: flex;
+  flex-direction: column;
+  background: var(--color-bg-panel);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-xs);
+  padding: var(--space-0);
+  margin: var(--space-0);
+  flex-shrink: 0;
+}
+
+body .can-feedback-heading {
+  min-height: 22px;
+  padding: var(--space-0) var(--space-2);
+  margin: var(--space-0);
+  background: var(--color-bg-header);
+  border-bottom: 1px solid var(--color-border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+
+body .can-feedback-heading h2 {
+  margin: var(--space-0);
+  font-size: var(--text-xs);
+  font-weight: 700;
+  color: var(--color-text-primary);
+  white-space: nowrap;
+}
+
+body .can-feedback-body {
+  padding: var(--space-0-5) var(--space-1-5);
+  display: block;
+}
+
+body .wheel-feedback-grid {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: var(--space-0-5);
+}
+
+body .wheel-feedback {
+  padding: var(--space-0-5) var(--space-1);
+  background: var(--color-bg-elevated);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-xs);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+}
+
+body .feedback-title {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--text-xs);
+  font-weight: 700;
+  color: var(--color-text-primary);
+  white-space: nowrap;
+}
+
+body .feedback-title > span {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+
+body .wheel-feedback .feedback-values {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+}
+
+body .wheel-feedback .feedback-value {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-1);
+  white-space: nowrap;
+}
+
+body .feedback-value span {
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+}
+
+body .feedback-value strong {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+body .steering-feedback-grid {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin: var(--space-0);
+  flex-wrap: wrap;
+}
+
+body .steering-feedback {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  background: transparent;
+  border: none;
+  padding: var(--space-0);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+body .steering-feedback .feedback-values {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: var(--space-0);
+}
+
+body .steering-feedback .feedback-value {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+/* ---------------- Bottom Live Status & Blocking Prompt Bar ---------------- */
+body pre#status.status-line {
+  margin: var(--space-0);
+  height: 22px;
+  min-height: 22px;
+  padding: var(--space-0) var(--space-2);
+  background: var(--color-bg-header);
+  border-top: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-none);
+  display: block;
+  line-height: 21px;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ---------------- Control & PID Limits Dialog ---------------- */
+body dialog#control-limits-dialog {
+  width: min(920px, 94vw);
+  max-height: 88svh;
+  overflow-y: auto;
+  padding: var(--space-4);
+  background: var(--color-bg-panel);
+  color: var(--color-text-primary);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-modal);
+  z-index: var(--z-modal);
+}
+
+body dialog#control-limits-dialog::backdrop {
+  background: var(--color-bg-scrim);
+}
+
+body dialog#control-limits-dialog h2 {
+  margin: var(--space-0) var(--space-0) var(--space-2) var(--space-0);
+  font-size: var(--text-lg);
+}
+
+body dialog#control-limits-dialog .limit-warning,
+body dialog#control-limits-dialog .muted {
+  font-size: var(--text-xs);
+  line-height: 1.45;
+  color: var(--color-text-secondary);
+}
+
+body dialog#control-limits-dialog fieldset {
+  margin: var(--space-2) var(--space-0);
+  padding: var(--space-3);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-xs);
+}
+
+body dialog#control-limits-dialog .limit-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+body dialog#control-limits-dialog label {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  font-size: var(--text-xs);
+}
+
+/* ---------------- Single-Page Responsive Compression (Zero Page Scroll) ---------------- */
+@media (max-width: 1200px) {
+  body .app-shell[data-cockpit-layout="b2"] .cockpit-side {
+    grid-template-columns: 240px minmax(160px, 1fr) 400px;
+  }
+}
+
+@media (max-height: 820px) {
+  body .side-section {
+    padding: var(--space-0-5) var(--space-1);
+  }
+  body .section-heading {
+    margin-bottom: var(--space-0-5);
+  }
+  body .operator-status-strip {
+    padding: var(--space-0-5) var(--space-1);
+    gap: var(--space-0-5);
+  }
+  body .operator-status-item,
+  body .vehicle-state .can-summary-item,
+  body .metric {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-1);
+    padding: var(--space-0-5) var(--space-1);
+  }
+  body .app-shell[data-cockpit-layout="a"][data-wide-right="false"] .cockpit-side,
+  body .app-shell[data-cockpit-layout="b1"][data-wide-right="false"] .cockpit-side {
+    grid-template-rows: auto minmax(64px, 1fr) auto;
+  }
+  body .scene-panel {
+    min-height: 64px;
+  }
+}

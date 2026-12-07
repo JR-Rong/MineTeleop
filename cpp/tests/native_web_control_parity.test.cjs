@@ -44,7 +44,7 @@ console.log(`matched ${inputs.length} cases against the shipped web reducer`);
 
 // Execute the actual browser sampler for standard-mapped gamepads. The fixture
 // supplies authority and a selected gear so this compares only calibration.
-const source = fs.readFileSync(path.join(__dirname, '../src/server.cpp'), 'utf8');
+const source = fs.readFileSync(path.join(__dirname, '../web/console_page.html'), 'utf8');
 const names = ['clamp', 'applyDeadzone', 'applyPedalDeadzone', 'axisValue', 'buttonValue', 'sampleGamepad'];
 const functions = names.map(name => {
   const match = source.match(new RegExp(`^function ${name}\\(.*$`, 'm'));

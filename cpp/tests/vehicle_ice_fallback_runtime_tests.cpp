@@ -1,6 +1,6 @@
 // Compile the owning implementation, not an extracted/reimplemented run loop.
 // Private inspection is confined to the friend below; no shipping test hooks.
-#include "../src/webrtc_media.cpp"
+#include "../src/vehicle_media_internal.hpp"
 
 namespace mine_teleop {
 struct VehicleMediaRuntimeTestAccess {
@@ -112,7 +112,7 @@ void verify_runtime(bool shutdown_during_refresh) {
   auto config=load_vehicle_config("configs/vehicle-agent.dev.yaml");
   config.vehicle_id="test_bench_ice_runtime"; config.runtime.mock_control_diagnostic=true;
   config.runtime.control_enabled=true; config.runtime.control_log_commands=false;
-  config.cameras.clear();config.recording.enabled=false;config.upload.enabled=false;
+  config.cameras.clear();
   config.cloud.ice_direct_timeout_ms=1200;config.runtime.teleop_poll_interval_ms=10;
   validate_mock_control_diagnostic(config);
   SignalingServerConfig server_config;

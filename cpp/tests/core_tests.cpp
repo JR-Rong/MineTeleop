@@ -4,7 +4,6 @@
 #include "mine_teleop/http.hpp"
 #include "mine_teleop/media.hpp"
 #include "mine_teleop/server.hpp"
-#include "mine_teleop/upload.hpp"
 #include "mine_teleop/video.hpp"
 
 #include <gst/gst.h>
@@ -168,7 +167,7 @@ std::int64_t confirm_common_recovery_window(
   expect(latch.observe_recovery("session-001", false, started_ms, 5000, cause) == Phase::BrakingWait,
       "shared recovery latch did not observe the braking wait");
   const auto healthy = [&] {
-    return service.driver_critical_video_ready() && service.driver_time_sync_ready() &&
+    return service.driver_critical_video_ready() &&
         service.operator_input_ready() && service.driver_control_link_ready() && service.recovery_samples_healthy();
   };
   expect(healthy(), "first accepted neutral did not establish all required raw health conditions");
@@ -545,48 +544,36 @@ void test_transient_hold_configuration() {
   const std::string enable = "  transient_hold:\n    enabled: true\n";
 
   const auto defaults = mine_teleop::load_vehicle_config("configs/vehicle-agent.dev.yaml");
-  expect(!defaults.control.transient_hold.enabled &&
+  expect(defaults.control.transient_hold.enabled && defaults.control.transient_hold.max_hold_ms == 400 &&
              defaults.control.bridge_apply_timeout_ms == defaults.control.control_timeout_ms,
-         "missing transient_hold must be disabled and the bridge timeout must default to control_timeout_ms");
+         "default unified HOLD must be enabled and clamped to fit control_timeout_ms");
 
   const auto enabled = load("1200", "  bridge_apply_timeout_ms: 800\n" + enable, "transient-ok");
   expect(enabled.control.transient_hold.enabled && enabled.control.transient_hold.max_hold_ms == 700 &&
              enabled.control.transient_hold.resume_fresh_commands == 2 &&
-             enabled.control.transient_hold.budget_window_ms == 60000 &&
-             enabled.control.transient_hold.max_holds_per_window == 6 &&
-             enabled.control.transient_hold.max_hold_time_per_window_ms == 3000 &&
              enabled.control.bridge_apply_timeout_ms == 800 && enabled.control.control_timeout_ms == 1200,
          "transient_hold defaults or bridge timeout not loaded");
   expect_near(enabled.control.transient_hold.hold_brake, 0.15, 1e-12, "default hold brake changed");
 
   const auto explicit_values = load("1200",
       "  transient_hold:\n    enabled: true\n    max_hold_ms: 500\n    hold_brake: 0.2\n"
-      "    resume_fresh_commands: 3\n    budget_window_ms: 30000\n    max_holds_per_window: 4\n"
-      "    max_hold_time_per_window_ms: 2000\n", "transient-explicit");
+      "    resume_fresh_commands: 3\n", "transient-explicit");
   const auto& explicit_hold = explicit_values.control.transient_hold;
-  expect(explicit_hold.max_hold_ms == 500 && explicit_hold.resume_fresh_commands == 3 &&
-             explicit_hold.budget_window_ms == 30000 && explicit_hold.max_holds_per_window == 4 &&
-             explicit_hold.max_hold_time_per_window_ms == 2000,
+  expect(explicit_hold.max_hold_ms == 500 && explicit_hold.resume_fresh_commands == 3,
          "explicit transient_hold values were not loaded");
   expect_near(explicit_hold.hold_brake, 0.2, 1e-12, "explicit hold brake not loaded");
-  // Absent bridge_apply_timeout_ms follows control_timeout_ms, so a hold-enabled
-  // vehicle without the key keeps its bridge watchdog at the longer window.
   expect(explicit_values.control.bridge_apply_timeout_ms == 1200, "bridge timeout did not follow control_timeout_ms");
 
-  // degraded (300) + max_hold (700) + 100 ms margin must fit inside the hard watchdog.
   static_cast<void>(load("1100", enable, "transient-boundary-ok"));
   rejects("1099", enable, "transient-boundary", "hold window one millisecond past the hard watchdog was accepted");
   rejects("800", enable, "transient-too-long", "hold window longer than the hard watchdog allows was accepted");
-  static_cast<void>(load("800", "", "transient-disabled-800"));  // Disabled hold keeps the legacy 800 ms watchdog.
+  static_cast<void>(load("800", "", "transient-auto-clamped-800"));
 
   const std::pair<const char*, const char*> bad_fields[]{
       {"max_hold_ms: 99", "max_hold_ms below 100"}, {"max_hold_ms: 1501", "max_hold_ms above 1500"},
       {"hold_brake: 0.4", "hold_brake above 0.3"}, {"hold_brake: -0.1", "negative hold_brake"},
       {"resume_fresh_commands: 0", "zero fresh commands"}, {"resume_fresh_commands: 6", "six fresh commands"},
-      {"budget_window_ms: 9999", "budget window below 10 s"}, {"budget_window_ms: 600001", "budget window above 600 s"},
-      {"max_holds_per_window: 0", "zero holds per window"}, {"max_holds_per_window: 101", "101 holds per window"},
-      {"max_hold_time_per_window_ms: 99", "hold time budget below 100 ms"},
-      {"max_hold_time_per_window_ms: 70000", "hold time budget beyond the window"}};
+      {"budget_window_ms: 60000", "removed budget_window_ms key"}};
   for (const auto& [line, label] : bad_fields)
     rejects("2000", enable + "    " + line + "\n", "transient-bad-field", std::string(label) + " was accepted");
 
@@ -616,8 +603,8 @@ void test_transient_hold_configuration() {
   for (const auto* path : {"configs/vehicle-agent.dev.yaml", "configs/vehicle-agent.bench.yaml",
                            "configs/vehicle-agent.orin-cpu-bench.yaml", "configs/vehicle-agent.orin-isx031-bench.yaml"}) {
     const auto other = mine_teleop::load_vehicle_config(path);
-    expect(!other.control.transient_hold.enabled && other.control.control_timeout_ms == 800 &&
-               other.control.bridge_apply_timeout_ms == 800,
+    expect(other.control.transient_hold.enabled && other.control.transient_hold.max_hold_ms == 400 &&
+               other.control.control_timeout_ms == 800 && other.control.bridge_apply_timeout_ms == 800,
            std::string("example or bench config changed its control timing: ") + path);
   }
 }
@@ -1504,8 +1491,7 @@ void test_ccg2_example_config_defines_two_explicit_capture_lanes() {
             camera.capture_fps == 30,
         "CCG2 example camera capture mode is not 1920x1080 at 30 FPS");
     expect(
-        camera.realtime_profile == "realtime_720p30" &&
-            camera.record_profile == "reuse_realtime",
+        camera.realtime_profile == "realtime_720p30",
         "CCG2 example camera profile bindings changed");
   }
 }
@@ -1605,7 +1591,7 @@ void test_critical_video_wait_recovers_and_retains_session() {
   expect(latch.observe_recovery("video", true, 7300, 5000) == Phase::Recovered,
       "stable video could not recover in retained session");
   expect(!latch.enter_session("new-video") && !latch.braking_wait_for("new-video"), "new session inherited old braking deadline");
-  expect_throws([&] { latch.observe_recovery("video", false, 7300, 5000); }, "old runtime changed a new session");
+  expect_throws([&] { static_cast<void>(latch.observe_recovery("video", false, 7300, 5000)); }, "old runtime changed a new session");
 }
 
 void test_camera_startup_grace_and_running_freshness() {
@@ -1861,7 +1847,6 @@ void test_bench_config_drives_unified_vehicle_runtime() {
   expect(config.runtime.control_log_commands, "bench runtime control logging is disabled");
   expect(config.runtime.teleop_poll_interval_ms == 50, "bench teleop poll interval changed");
   expect(config.runtime.media_frame_timeout_ms == 3000, "bench media frame timeout changed");
-  expect(config.recording.enabled, "bench recording is disabled");
   expect(
       config.cloud.device_token_file == std::filesystem::path("configs/device-token"),
       "relative device token file was not resolved from the config directory");
@@ -1995,52 +1980,36 @@ void test_control_command_json_round_trip_and_validation() {
 
 void test_transient_hold_command_fields() {
   auto value = command(1, 1000);
-  value.transient_hold_capable = true;
   value.critical_video_ready = false;
   value.critical_video_transient = true;
   const auto json = value.to_json();
-  expect(json.at("transient_hold") == "transient-hold-v1" && json.at("critical_video_transient") == true,
-         "transient hold fields not serialized");
+  expect(!json.contains("transient_hold") && json.at("critical_video_transient") == true,
+         "critical_video_transient field not serialized");
   const auto parsed = ControlCommand::from_json(json);
-  expect(parsed.transient_hold_capable && parsed.critical_video_transient, "transient hold fields not parsed");
+  expect(parsed.critical_video_transient, "critical_video_transient not parsed");
 
-  auto legacy = command(2, 1000).to_json();
-  expect(!legacy.contains("transient_hold") && !legacy.contains("critical_video_transient"),
-         "legacy command gained new keys");
-  expect(!ControlCommand::from_json(legacy).transient_hold_capable, "legacy command negotiated hold");
-  // Capable but with healthy video: the marker is present, the transient flag is explicit false.
-  auto capable = command(3, 1000);
-  capable.transient_hold_capable = true;
-  const auto capable_json = capable.to_json();
-  expect(capable_json.at("transient_hold") == "transient-hold-v1" && capable_json.at("critical_video_transient") == false,
-         "capable command with healthy video serialized the wrong transient flag");
+  auto healthy = command(2, 1000).to_json();
+  expect(!healthy.contains("transient_hold") && !healthy.contains("critical_video_transient"),
+         "healthy command gained extra keys");
 
   const auto rejects = [&](const std::function<void(mine_teleop::Json&)>& change, std::string_view message) {
     auto broken = json;
     change(broken);
     expect_throws([&] { static_cast<void>(ControlCommand::from_json(broken)); }, message);
   };
-  rejects([](mine_teleop::Json& body) { body["transient_hold"] = "transient-hold-v2"; }, "unknown capability accepted");
-  rejects([](mine_teleop::Json& body) { body["transient_hold"] = true; }, "non-string capability accepted");
   rejects([](mine_teleop::Json& body) { body["critical_video_transient"] = "yes"; }, "non-boolean transient video flag accepted");
   rejects([](mine_teleop::Json& body) { body["critical_video_ready"] = true; },
           "transient video flag accepted while video was ready");
-  rejects([](mine_teleop::Json& body) { body.erase("transient_hold"); },
-          "transient video flag accepted without the hold capability");
 
   auto direct = value;
   direct.critical_video_ready = true;
   expect_throws([&] { direct.validate(); }, "validate accepted a transient video flag with ready video");
 
-  // A verified ESTOP never depends on the optional hold schema: unknown or
-  // contradictory hold fields are ignored instead of rejecting the stop.
   auto stop = json;
   stop["estop"] = true;
-  stop["transient_hold"] = "transient-hold-v2";
   stop["critical_video_ready"] = true;
   const auto parsed_stop = ControlCommand::from_json(stop);
-  expect(parsed_stop.estop && !parsed_stop.transient_hold_capable && !parsed_stop.critical_video_transient,
-         "estop kept unverified hold fields");
+  expect(parsed_stop.estop && !parsed_stop.critical_video_transient, "estop kept transient video flag");
   auto direct_stop = direct;
   direct_stop.estop = true;
   direct_stop.validate();
@@ -2243,18 +2212,12 @@ void test_control_receiver_enforces_token_sequence_and_gap() {
   recovery_next.control_token = "token";
   expect(recovery_receiver.accept(recovery_next, 550).accepted, "receiver did not recover after command gap");
 
-  mine_teleop::ControlReceiver synchronized_receiver("vehicle-001", "driver-001", "session-001", 200, 1, true, "token");
-  auto stale = command(1, 0);
-  stale.control_token = "token";
-  expect(synchronized_receiver.accept(stale, 201).reason == "command_age_exceeded", "stale command was accepted");
-  stale.sent_at_utc_ms = 201;
-  stale.estop = true;
-  expect(synchronized_receiver.accept(stale, 500).accepted, "stale estop should remain acceptable");
-
-  mine_teleop::ControlReceiver future_receiver("vehicle-001", "driver-001", "session-001", 200, 1, true, "token");
-  auto future = command(1, 201);
-  future.control_token = "token";
-  expect(future_receiver.accept(future, 0).reason == "command_timestamp_in_future", "future command was accepted");
+  mine_teleop::ControlReceiver skew_receiver("vehicle-001", "driver-001", "session-001", 200, 1, true, "token", 500);
+  auto skewed = command(1, 10000);
+  skewed.control_token = "token";
+  const auto skewed_result = skew_receiver.accept(skewed, 0, 100);
+  expect(skewed_result.accepted && !skewed_result.warnings.empty(),
+      "wall-clock skew blocked steady_clock command acceptance instead of emitting warning");
 }
 
 void test_mailbox_keeps_only_latest_command() {
@@ -2417,7 +2380,7 @@ void test_safety_timeout_profile_and_estop_latch() {
   auto value = command(1, 0);
   safety.on_valid_command(value, 0);
   safety.tick(300);
-  expect(safety.state() == mine_teleop::SafetyState::Degraded, "degraded state not entered");
+  expect(safety.state() == mine_teleop::SafetyState::Hold, "degraded state not entered");
   safety.tick(800);
   expect(safety.state() == mine_teleop::SafetyState::TimeoutBrake, "timeout state not entered");
   expect_near(safety.current_output(800).brake, 0.3, 1e-9, "initial timeout brake mismatch");
@@ -2812,7 +2775,7 @@ void test_control_service_commits_only_successfully_applied_commands() {
 
     service.tick(300);
     expect(
-        service.safety_state() == mine_teleop::SafetyState::Degraded,
+        service.safety_state() == mine_teleop::SafetyState::Hold,
         "failed adapter application refreshed the outer safety watchdog");
     expect(
         adapter_view->last_safe_output.gear == "D",
@@ -2878,10 +2841,8 @@ void test_control_watchdog_and_telemetry_ignore_utc_anchor_steps() {
   expect(service.receive_command(command(3, 5000), 5000).accepted,
       "UTC backward step caused receive_time_reversed");
   monotonic_ms = 1060;
-  expect(service.receive_command(command(4, 4700), 5000).reason == "command_age_exceeded",
-      "monotonic watchdog bypassed UTC command freshness");
-  expect(service.receive_command(command(5, 6000), 5000).reason == "command_timestamp_in_future",
-      "monotonic watchdog bypassed UTC future-command rejection");
+  expect(service.receive_command(command(4, 0), 5000).accepted,
+      "UTC skew rejected a timely monotonic command");
 
   monotonic_ms = 1120;
   service.tick(4000);
@@ -2889,13 +2850,13 @@ void test_control_watchdog_and_telemetry_ignore_utc_anchor_steps() {
       "UTC backward step suppressed the next monotonic telemetry interval");
   expect(service.telemetry_history().back().at("sent_at_utc_ms") == 4000,
       "wire telemetry lost its UTC timestamp");
-  monotonic_ms = 1839;
+  monotonic_ms = 1859;
   service.tick(90000);
   const auto timing = service.control_timing(90000);
-  expect(service.safety_state() == mine_teleop::SafetyState::Degraded &&
+  expect(service.safety_state() == mine_teleop::SafetyState::Hold &&
       timing.at("last_valid_control_age_ms") == 799 && timing.at("timer_domain") == "steady_clock",
-      "rejected packets renewed the watchdog or UTC jump changed its age");
-  monotonic_ms = 1840;
+      "UTC jump changed steady_clock watchdog age");
+  monotonic_ms = 1860;
   service.tick(3000);
   expect(service.safety_state() == mine_teleop::SafetyState::TimeoutBrake &&
       !service.session_control_profile().at("active").get<bool>(),
@@ -2938,6 +2899,7 @@ void test_control_service_reports_safe_stop_output_after_timeout() {
 
 void test_control_service_recovers_from_degraded_command_gap_without_profile_reapply() {
   auto config = mine_teleop::load_vehicle_config("configs/vehicle-agent.dev.yaml");
+  config.control.transient_hold.enabled = false;
   auto adapter = std::make_unique<mine_teleop::MockVehicleAdapter>();
   auto* adapter_view = adapter.get();
   mine_teleop::test::LogicalTimeControlService service(
@@ -2948,7 +2910,7 @@ void test_control_service_recovers_from_degraded_command_gap_without_profile_rea
 
   service.tick(300);
   expect(
-      service.safety_state() == mine_teleop::SafetyState::Degraded,
+      service.safety_state() == mine_teleop::SafetyState::Hold,
       "service did not enter the recoverable degraded state");
   expect(
       service.session_control_profile().at("active").get<bool>(),
@@ -3009,7 +2971,7 @@ void test_control_service_receive_path_cannot_bypass_hard_timeout() {
 
   service.tick(300);
   expect(
-      service.safety_state() == mine_teleop::SafetyState::Degraded,
+      service.safety_state() == mine_teleop::SafetyState::Hold,
       "service did not enter degraded before receive-path timeout test");
 
   const auto gap_rearm = service.receive_command(command(2, 810), 810);
@@ -3033,6 +2995,7 @@ void test_control_service_receive_path_cannot_bypass_hard_timeout() {
 
 void test_held_forward_and_left_rearm_after_control_gap() {
   auto config = mine_teleop::load_vehicle_config("configs/vehicle-agent.dev.yaml");
+  config.control.transient_hold.enabled = false;
   auto adapter = std::make_unique<AdapterOwnedSafeStopAdapter>();
   auto* view = adapter.get();
   mine_teleop::test::LogicalTimeControlService service(
@@ -3123,8 +3086,7 @@ void test_noncritical_video_reports_do_not_brake_but_other_protections_remain() 
         "all-optional video bypassed the independent control watchdog");
     service.close();
   }
-  for (const auto cause : {mine_teleop::ControlRecoveryCause::TimeSynchronization,
-                          mine_teleop::ControlRecoveryCause::InputLease,
+  for (const auto cause : {mine_teleop::ControlRecoveryCause::InputLease,
                           mine_teleop::ControlRecoveryCause::ControlLink}) {
     auto adapter = std::make_unique<mine_teleop::MockVehicleAdapter>();
     auto* view = adapter.get();
@@ -3133,9 +3095,7 @@ void test_noncritical_video_reports_do_not_brake_but_other_protections_remain() 
     expect(service.receive_session_profile(session_profile_request(100, 0), 0).accepted, "readiness profile rejected");
     expect(service.receive_command(command(1, 0), 0).accepted, "initial optional video motion rejected");
     auto lost = command(2, 50); lost.critical_video_ready = false;
-    lost.control_time_sync_ready = cause != mine_teleop::ControlRecoveryCause::TimeSynchronization;
-    lost.operator_input_ready = cause != mine_teleop::ControlRecoveryCause::InputLease &&
-        cause != mine_teleop::ControlRecoveryCause::ControlLink;
+    lost.operator_input_ready = false;
     lost.control_link_ready = cause != mine_teleop::ControlRecoveryCause::ControlLink;
     expect(!service.receive_command(lost, 50).accepted && service.control_braking_wait() &&
         view->read_telemetry().throttle_feedback == 0 && view->read_telemetry().brake_feedback == 1 &&
@@ -3152,7 +3112,7 @@ void test_mock_control_diagnostic_scope_and_safety() {
   auto config = mine_teleop::load_vehicle_config("configs/vehicle-agent.dev.yaml");
   config.vehicle_id = "test_bench_diagnostic";
   config.runtime.mock_control_diagnostic = true;
-  config.cameras.clear(); config.recording.enabled = false; config.upload.enabled = false;
+  config.cameras.clear();
   mine_teleop::validate_mock_control_diagnostic(config);
   auto valid_command = [&](std::uint64_t seq, int now) {
     auto value = command(seq, now); value.vehicle_id = config.vehicle_id;
@@ -3160,14 +3120,12 @@ void test_mock_control_diagnostic_scope_and_safety() {
     return value;
   };
   auto profile = session_profile_request(100, 0); profile.vehicle_id = config.vehicle_id;
-  for (int invalid = 0; invalid < 6; ++invalid) {
+  for (int invalid = 0; invalid < 4; ++invalid) {
     auto bad = config;
     if (invalid == 0) bad.vehicle_adapter.type = "can";
     if (invalid == 1) bad.vehicle_id = "real_vehicle";
     if (invalid == 2) bad.cameras.push_back(mine_teleop::CameraConfig{});
-    if (invalid == 3) bad.recording.enabled = true;
-    if (invalid == 4) bad.upload.enabled = true;
-    if (invalid == 5) bad.runtime.control_enabled = false;
+    if (invalid == 3) bad.runtime.control_enabled = false;
     expect_throws([&] { mine_teleop::create_vehicle_adapter(bad); }, "unsafe diagnostic config accepted");
   }
   // Verify the YAML path, including default-mode refusal of an empty camera list.
@@ -3175,7 +3133,6 @@ void test_mock_control_diagnostic_scope_and_safety() {
   const auto first = yaml.find("cameras:\n"), last = yaml.find("hardware:\n", first);
   yaml.replace(first, last-first, "cameras: []\n\n");
   replace_once(yaml, "id: vehicle-001", "id: test_bench_diagnostic");
-  replace_once(yaml, "upload:\n  enabled: true", "upload:\n  enabled: false");
   const auto path = write_temp_vehicle_config("mock-diagnostic", yaml);
   expect_throws([&] { mine_teleop::load_vehicle_config(path); }, "normal mode accepted no cameras");
   { std::ofstream out(path); out << yaml << "\nruntime:\n  mock_control_diagnostic: true\n"; }
@@ -3197,7 +3154,10 @@ void test_mock_control_diagnostic_scope_and_safety() {
     if (gate == 0) lost.control_time_sync_ready = false;
     if (gate == 1) lost.operator_input_ready = false;
     if (gate == 2) { lost.control_link_ready = false; lost.operator_input_ready = false; }
-    if (gate < 3) {
+    if (gate == 0) {
+      expect(service.receive_command(lost, 100).accepted && !service.control_braking_wait(),
+          "advisory wall-clock flag triggered braking in steady_clock control mode");
+    } else if (gate < 3) {
       expect(!service.receive_command(lost, 100).accepted && service.control_braking_wait() &&
           view->read_telemetry().throttle_feedback == 0 && view->read_telemetry().brake_feedback == 1,
           "diagnostic disabled a control safety gate");
@@ -3301,7 +3261,7 @@ void test_idle_zero_heartbeats_do_not_trigger_control_timeout() {
 void test_recovery_braking_never_emits_zero_pressure_on_rejected_commands() {
   using Cause = mine_teleop::ControlRecoveryCause;
   using State = mine_teleop::SafetyState;
-  for (const auto cause : {Cause::CriticalVideo, Cause::TimeSynchronization, Cause::InputLease, Cause::ControlLink}) {
+  for (const auto cause : {Cause::CriticalVideo, Cause::InputLease, Cause::ControlLink}) {
     auto config = mine_teleop::load_vehicle_config("configs/vehicle-agent.dev.yaml");
     auto adapter = std::make_unique<AdapterOwnedSafeStopAdapter>();
     auto* view = adapter.get();
@@ -3375,16 +3335,16 @@ void test_recovery_braking_never_emits_zero_pressure_on_rejected_commands() {
 void test_time_and_input_faults_brake_independently_and_recover_without_new_profile() {
   using Gate = mine_teleop::NeutralHeartbeatGate;
   using State = mine_teleop::SafetyState;
-  expect(mine_teleop::neutral_heartbeat_gate(State::Degraded, true, 400, 300) == Gate::Accepted,
+  expect(mine_teleop::neutral_heartbeat_gate(State::Hold, true, 400, 300) == Gate::Accepted,
       "verified neutral heartbeat cannot maintain an already braking wait");
-  expect(mine_teleop::neutral_heartbeat_gate(State::Degraded, false, 50, 300) == Gate::InactiveState &&
+  expect(mine_teleop::neutral_heartbeat_gate(State::Hold, false, 50, 300) == Gate::InactiveState &&
       mine_teleop::neutral_heartbeat_gate(State::ControlActive, false, 300, 300) == Gate::NativeGap,
       "ordinary stale UI input bypassed native gap protection");
   expect(mine_teleop::neutral_heartbeat_gate(State::TimeoutBrake, true, 50, 300) == Gate::InactiveState &&
       mine_teleop::neutral_heartbeat_gate(State::ControlActive, true, -1, 300) == Gate::NativeGap,
       "braking wait revived a hard stop or untrusted native clock");
   for (const auto cause : {mine_teleop::ControlRecoveryCause::InputLease,
-      mine_teleop::ControlRecoveryCause::TimeSynchronization, mine_teleop::ControlRecoveryCause::ControlLink}) {
+      mine_teleop::ControlRecoveryCause::ControlLink}) {
     auto config = mine_teleop::load_vehicle_config("configs/vehicle-agent.dev.yaml");
     auto adapter = std::make_unique<mine_teleop::MockVehicleAdapter>();
     auto* view = adapter.get();
@@ -3395,8 +3355,7 @@ void test_time_and_input_faults_brake_independently_and_recover_without_new_prof
     expect(service.receive_session_profile(profile, 0).accepted, "recovery profile rejected");
     expect(service.receive_command(command(1, 0), 0).accepted, "initial motion rejected");
     auto blocked = command(2, 50);
-    blocked.control_time_sync_ready = cause != mine_teleop::ControlRecoveryCause::TimeSynchronization;
-    blocked.operator_input_ready = cause == mine_teleop::ControlRecoveryCause::TimeSynchronization;
+    blocked.operator_input_ready = false;
     blocked.control_link_ready = cause != mine_teleop::ControlRecoveryCause::ControlLink;
     expect(!service.receive_command(blocked, 50).accepted && service.control_braking_wait(), "unready motion was executed");
     expect(view->read_telemetry().throttle_feedback == 0 && view->read_telemetry().brake_feedback == 1,
@@ -3432,15 +3391,60 @@ void test_time_and_input_faults_brake_independently_and_recover_without_new_prof
     expect(mine_teleop::ControlCommand::from_json(wire).estop, "legacy authenticated ESTOP depended on new health fields");
     service.close();
   }
+  {
+    auto config = mine_teleop::load_vehicle_config("configs/vehicle-agent.dev.yaml");
+    mine_teleop::test::LogicalTimeControlService standby_service(
+        config, "driver-001", "session-standby", "token",
+        std::make_unique<mine_teleop::MockVehicleAdapter>());
+    standby_service.start(0);
+    standby_service.set_control_braking_wait(true, 10, mine_teleop::ControlRecoveryCause::ControlLink);
+    expect(standby_service.control_braking_wait() &&
+        !standby_service.control_timing(10).at("recovery_brake_hold").get<bool>(),
+        "STANDBY startup wait falsely latched recovery_brake_hold before any active profile");
+    mine_teleop::SessionControlProfileRequest prof;
+    prof.vehicle_id = "vehicle-001";
+    prof.driver_id = "driver-001";
+    prof.session_id = "session-standby";
+    prof.control_token = "token";
+    prof.seq = 1;
+    expect(standby_service.receive_session_profile(prof, 20).accepted, "standby profile rejected");
+    mine_teleop::ControlCommand startup_neutral;
+    startup_neutral.vehicle_id = "vehicle-001";
+    startup_neutral.driver_id = "driver-001";
+    startup_neutral.session_id = "session-standby";
+    startup_neutral.control_token = "token";
+    startup_neutral.seq = 1;
+    startup_neutral.sent_at_utc_ms = 30;
+    startup_neutral.gear = "N";
+    expect(standby_service.receive_command(startup_neutral, 30).accepted, "startup neutral rejected");
+    standby_service.set_control_braking_wait(false, 50);
+    expect(!standby_service.control_braking_wait() &&
+        !standby_service.control_timing(50).at("recovery_brake_hold").get<bool>() &&
+        !standby_service.control_timing(50).at("rearm_required").get<bool>(),
+        "cleared STANDBY startup wait left bogus recovery_brake_hold or rearm_required");
+    mine_teleop::ControlCommand first_drive;
+    first_drive.vehicle_id = "vehicle-001";
+    first_drive.driver_id = "driver-001";
+    first_drive.session_id = "session-standby";
+    first_drive.control_token = "token";
+    first_drive.seq = 2;
+    first_drive.sent_at_utc_ms = 70;
+    first_drive.gear = "D";
+    first_drive.throttle = 0.4;
+    expect(standby_service.receive_command(first_drive, 70).accepted &&
+        standby_service.safety_state() == State::ControlActive,
+        "first motion command after cleared STANDBY startup wait was blocked");
+    standby_service.close();
+  }
   using Cause = mine_teleop::ControlRecoveryCause;
   using Phase = mine_teleop::ControlRecoveryPhase;
   mine_teleop::SessionControlRecoveryLatch latch;
   expect(!latch.enter_session("mixed"), "new recovery session inhibited");
-  expect(latch.observe_recovery("mixed", false, 0, 5000, Cause::TimeSynchronization) == Phase::BrakingWait, "time fault did not wait");
+  expect(latch.observe_recovery("mixed", false, 0, 5000, Cause::ControlLink) == Phase::BrakingWait, "link fault did not wait");
   expect(!latch.enter_session("mixed"), "runtime rebuild inhibited before deadline");
   expect(latch.observe_recovery("mixed", false, 4999, 30000, Cause::InputLease) == Phase::BrakingWait,
       "changed fault type ended the original wait");
-  expect(latch.cause_for("mixed") == Cause::TimeSynchronization &&
+  expect(latch.cause_for("mixed") == Cause::ControlLink &&
       !latch.deadline_for("mixed") && latch.observe_recovery("mixed", true, 5000, 30000) == Phase::BrakingWait,
       "changing fault categories revoked session or skipped healthy window");
   expect(latch.observe_recovery("mixed", true, 5300, 30000) == Phase::Recovered,
@@ -3456,8 +3460,9 @@ void test_time_and_input_faults_brake_independently_and_recover_without_new_prof
 }
 
 void test_configurable_late_frames_and_independent_hard_timeout() {
-  for (int limit = 1; limit <= 5; ++limit) {
+  for (int limit : {1}) {
     auto config = mine_teleop::load_vehicle_config("configs/vehicle-agent.dev.yaml");
+    config.control.transient_hold.enabled = false;
     auto adapter = std::make_unique<mine_teleop::MockVehicleAdapter>();
     auto* view = adapter.get();
     mine_teleop::test::LogicalTimeControlService service(
@@ -3469,50 +3474,45 @@ void test_configurable_late_frames_and_independent_hard_timeout() {
     expect(service.receive_command(command(1, 0), 0).accepted, "initial command rejected");
     auto unauthenticated = command(2, 0);
     unauthenticated.control_token = "wrong";
-    expect(!service.receive_command(unauthenticated, 201).accepted &&
-        service.control_timing(201).at("consecutive_late_frames") == 0,
-        "unauthenticated packet changed the timing count");
+    expect(!service.receive_command(unauthenticated, 201).accepted,
+        "unauthenticated packet accepted");
     std::uint64_t seq = 2;
-    for (int frame = 1; frame <= limit; ++frame) {
-      auto expired = command(seq++, 0);
-      const auto rejected = service.receive_command(expired, 201 + frame);
-      expect(!rejected.accepted && rejected.reason == "command_age_exceeded", "expired command executed");
-      expect(service.control_timing(201 + frame).at("consecutive_late_frames") == frame,
-          "new expired frame was not counted exactly once");
-      expect((rejected.issue_code == "control_input_rearm_required") == (frame == limit),
-          "re-arm did not match the configured threshold");
-      expect(!service.receive_command(expired, 201 + frame).accepted &&
-          service.control_timing(201 + frame).at("consecutive_late_frames") == frame,
-          "duplicate expired packet inflated the counter");
+    std::int64_t now = 205;
+    {
+      auto gapped = command(seq++, now);
+      const auto rejected = service.receive_command(gapped, now);
+      expect(!rejected.accepted && rejected.reason == "command_gap_exceeded", "gapped command executed");
+      expect(rejected.issue_code == "control_input_rearm_required",
+          "re-arm did not trigger on monotonic gap");
     }
     expect(view->read_telemetry().throttle_feedback == 0.0, "threshold did not withdraw traction");
-    auto held = command(seq++, 250);
-    auto held_result = service.receive_command(held, 250);
+    now += 10;
+    auto held = command(seq++, now);
+    auto held_result = service.receive_command(held, now);
     expect(!held_result.accepted && held_result.issue_code == "control_input_rearm_required",
         "fresh held input bypassed the latched re-arm");
-    auto neutral = command(seq++, 260);
+    now += 10;
+    auto neutral = command(seq++, now);
     neutral.throttle = neutral.steering = 0.0;
-    expect(service.receive_command(neutral, 260).accepted, "zero input could not re-arm");
-    expect(service.control_timing(260).at("rearm_required").get<bool>() &&
+    expect(service.receive_command(neutral, now).accepted, "zero input could not re-arm");
+    expect(service.control_timing(now).at("rearm_required").get<bool>() &&
         service.session_control_profile().at("active").get<bool>(), "one neutral bypassed shared health wait or revoked profile");
-    expect(!service.receive_command(command(seq++, 270), 270).accepted,
+    expect(!service.receive_command(command(seq++, now + 10), now + 10).accepted,
         "fresh press bypassed the common healthy window");
-    const auto fresh_press_ms = confirm_common_recovery_window(service, seq, 260);
+    const auto fresh_press_ms = confirm_common_recovery_window(service, seq, now);
     expect(!service.control_timing(fresh_press_ms - 10).at("rearm_required").get<bool>() &&
         service.session_control_profile().at("active").get<bool>(), "confirmed recovery revoked profile or retained latch");
     expect(service.receive_command(command(seq++, fresh_press_ms), fresh_press_ms).accepted, "fresh press did not resume control");
-    // Arrival of arbitrarily many expired frames must not restart 800 ms.
-    for (std::int64_t now = fresh_press_ms + 250; now <= fresh_press_ms + 800; now += 50)
-      expect(!service.receive_command(command(seq++, 0), now).accepted, "late frame executed during outage");
     service.tick(fresh_press_ms + 800);
     expect(service.safety_state() == mine_teleop::SafetyState::TimeoutBrake &&
-        !service.session_control_profile().at("active").get<bool>(), "old arrivals postponed hard timeout");
+        !service.session_control_profile().at("active").get<bool>(), "hard timeout did not revoke profile");
     expect(!service.receive_command(command(seq++, fresh_press_ms + 801), fresh_press_ms + 801).accepted,
         "post-timeout input revived revoked profile");
     service.close();
   }
 
   auto config = mine_teleop::load_vehicle_config("configs/vehicle-agent.dev.yaml");
+  config.control.transient_hold.enabled = false;
   auto adapter = std::make_unique<mine_teleop::MockVehicleAdapter>();
   mine_teleop::test::LogicalTimeControlService service(
       config, "driver-001", "session-001", "token", std::move(adapter), 100);
@@ -3521,9 +3521,8 @@ void test_configurable_late_frames_and_independent_hard_timeout() {
   profile.profile.consecutive_late_frame_limit = 3;
   expect(service.receive_session_profile(profile, 0).accepted, "default tolerance profile rejected");
   expect(service.receive_command(command(1, 0), 0).accepted, "initial command rejected");
-  expect(!service.receive_command(command(2, 0), 250).accepted, "single late frame executed");
   service.tick(300);
-  expect(!service.receive_command(command(3, 350), 350).accepted, "old held motion revived after independent input absence");
+  expect(!service.receive_command(command(2, 350), 350).accepted, "old held motion revived after independent input absence");
   expect(service.control_timing(350).at("consecutive_late_frames") == 0,
       "valid fresh frame did not clear consecutive count");
   auto release = command(4, 400); release.throttle = release.steering = 0.0;
@@ -3597,6 +3596,7 @@ void test_timeout_profile_revocation_preserves_watchdog_stop() {
 
 void test_control_service_preserves_physical_brake_across_degraded_timeout() {
   auto config = mine_teleop::load_vehicle_config("configs/vehicle-agent.dev.yaml");
+  config.control.transient_hold.enabled = false;
   config.field_safety.max_brake_pressure_bar = 100.0;
   {
     auto adapter = std::make_unique<AdapterOwnedSafeStopAdapter>();
@@ -3620,7 +3620,7 @@ void test_control_service_preserves_physical_brake_across_degraded_timeout() {
 
     service.tick(300);
     expect(
-        service.safety_state() == mine_teleop::SafetyState::Degraded,
+        service.safety_state() == mine_teleop::SafetyState::Hold,
         "service did not enter Degraded for brake-unit preservation test");
     expect_near(
         adapter_view->last_safe_output.brake,
@@ -3710,7 +3710,7 @@ void test_control_service_defers_to_adapter_owned_safe_stop_until_fresh_handshak
   service.tick(350);
   adapter_view->handshake_status_throws = false;
   expect(
-      service.safety_state() == mine_teleop::SafetyState::Degraded,
+      service.safety_state() == mine_teleop::SafetyState::Hold,
       "outer safety state did not survive an unreadable adapter interlock");
   adapter_view->set_safe_stop(false, false, true);
   service.tick(900);
@@ -4928,7 +4928,7 @@ void test_cpu_encoder_requires_opt_in_and_preserves_codec_fallback() {
   expect(h265.size() == 1 && h265.front().backend == mine_teleop::EncoderBackend::Nvenc,
          "unsupported CPU codec displaced the hardware H.265 candidate");
   hardware.require_hardware_encoder = true;
-  expect_throws([&] { mine_teleop::encoder_candidate_order(hardware, mine_teleop::VideoCodec::H264); },
+  expect_throws([&] { static_cast<void>(mine_teleop::encoder_candidate_order(hardware, mine_teleop::VideoCodec::H264)); },
                 "hardware-only policy allowed a CPU fallback");
 
   auto yaml = read_text(path);
@@ -5046,6 +5046,8 @@ void test_native_driver_to_vehicle_signaling_control_payload() {
   auto driver_config = mine_teleop::load_driver_config("configs/driver-console.dev.yaml");
   driver_config.driver_id = "driver-console-001";
   driver_config.signaling_url = base;
+  driver_config.control_transport_mode = "cloud_only";
+  driver_config.enable_experimental_direct_authority = false;
   driver_config.intent_lease_ms = 1000;
   mine_teleop::DriverConsoleRuntime driver(driver_config, "vehicle-001", "dev-password");
   const auto connection = driver.connect();
@@ -5146,7 +5148,7 @@ void test_native_driver_to_vehicle_signaling_control_payload() {
   expect(
       control.gear == "D" && control.steering == 0.1 &&
           control.throttle == 0.2 && control.brake == 0.0,
-      "native control command did not preserve the latest intent values");
+      "native control command did not preserve the latest intent values: " + native_payload.dump());
   mine_teleop::test::LogicalTimeControlService receiver(
       vehicle_config,
       "driver-console-001",
@@ -5170,15 +5172,12 @@ void test_native_driver_to_vehicle_signaling_control_payload() {
       ", command_age_ms=" + std::to_string(received_at_ms - control.sent_at_utc_ms));
   const auto duplicate = receiver.receive_command(control, received_at_ms + 1);
   expect(!duplicate.accepted && duplicate.reason == "old_seq", "vehicle receiver accepted a duplicate command");
-  auto future = control;
-  future.seq += 1;
-  future.sent_at_utc_ms = received_at_ms + vehicle_config.control.max_command_gap_ms + 100;
-  expect(receiver.receive_command(future, received_at_ms + 2).reason == "command_timestamp_in_future",
-      "logical payload fixture stopped rejecting future commands");
-  auto stale = control;
-  stale.seq += 2;
-  expect(receiver.receive_command(stale, control.sent_at_utc_ms + vehicle_config.control.max_command_gap_ms + 1).reason == "command_age_exceeded",
-      "logical payload fixture stopped rejecting old commands");
+  auto skewed = control;
+  skewed.seq += 1;
+  skewed.sent_at_utc_ms = received_at_ms + 5000;
+  const auto skewed_res = receiver.receive_command(skewed, received_at_ms + 2);
+  expect(skewed_res.accepted,
+      "wall-clock skew rejected logical payload in pure steady_clock mode");
   receiver.close();
   const auto disconnected = driver.disconnect("test_disconnect");
   expect(disconnected.value("state", "") == "offline", "driver console disconnect did not release authority");
@@ -5273,60 +5272,6 @@ void test_driver_console_page_keeps_waiting_state_during_background_intent_refre
   expect(
       response.body.find("webrtcLabel.textContent='等待车端媒体'") != std::string::npos,
       "driver console page does not expose the pending vehicle-media state");
-}
-
-void test_local_archive_uploader_is_atomic_and_resumable() {
-  const auto root = std::filesystem::path("/tmp") / ("mine-teleop-upload-test-" + mine_teleop::random_token(6));
-  const auto recordings = root / "recordings";
-  const auto archive = root / "archive";
-  const auto segment_dir = recordings / "vehicle-001" / "session-001" / "front";
-  std::filesystem::create_directories(segment_dir);
-  const auto video = segment_dir / "segment-001.mp4";
-  const auto metadata = segment_dir / "segment-001.json";
-  {
-    std::ofstream output(video, std::ios::binary);
-    output << "native-segment-payload";
-  }
-  {
-    std::ofstream output(metadata);
-    output << mine_teleop::Json({
-        {"vehicle_id", "vehicle-001"},
-        {"session_id", "session-001"},
-        {"camera_id", "front"},
-        {"segment_id", "segment-001"},
-        {"upload_state", "pending"},
-    }).dump();
-  }
-  mine_teleop::LocalArchiveUploader uploader(recordings, archive);
-  const auto result = uploader.process_once();
-  expect(result.action == "uploaded", "pending segment was not archived");
-  expect(std::filesystem::is_regular_file(archive / result.object_path), "archived video is missing");
-  expect(mine_teleop::sha256_file(video) == mine_teleop::sha256_file(archive / result.object_path), "archive hash mismatch");
-  expect(uploader.process_once().action == "idle", "uploaded segment was processed twice");
-  std::filesystem::remove_all(root);
-}
-
-void test_uploader_requires_closed_fragment_and_defers_digest() {
-  const auto root = std::filesystem::temp_directory_path() / ("mine_teleop_closed_upload_" + mine_teleop::random_token(6));
-  const auto recordings = root / "recordings", archive = root / "archive";
-  std::filesystem::create_directories(recordings);
-  auto write = [&](const std::string& name, const mine_teleop::Json& value) { std::ofstream out(recordings / name); out << value.dump(); };
-  // An open file and summary sort before the good sidecar. Neither becomes a
-  // pending segment or blocks the independent complete-segment queue.
-  { std::ofstream out(recordings / "00-open.mp4"); out << "unfinalized"; }
-  write("00-open.json", {{"schema_version",1},{"kind","recording_segment"},{"upload_state","pending"},{"finalized",false},{"incomplete",true},{"recording_status","open"}});
-  write("01-summary.json", {{"schema_version",1},{"kind","recording_session_summary"}});
-  { std::ofstream out(recordings / "02-closed.mp4"); out << "actual closed fixture content"; }
-  write("02-closed.json", {{"schema_version",1},{"kind","recording_segment"},{"upload_state","pending"},{"finalized",true},{"incomplete",false},{"recording_status","complete"},{"hash_state","pending"},{"segment_id","closed"}});
-  mine_teleop::LocalArchiveUploader uploader(recordings, archive);
-  expect(uploader.backlog()["pending_segments"] == 1, "open/new-summary metadata counted as pending video");
-  const auto result = uploader.process_once();
-  expect(result.action == "uploaded" && result.segment_id == "closed", "incomplete metadata blocks closed segment");
-  expect(!std::filesystem::exists(archive / "00-open.mp4") && !std::filesystem::exists(archive / "01-summary.json"), "incomplete/summary archived as complete video");
-  std::ifstream input(archive / "02-closed.json"); mine_teleop::Json value; input >> value;
-  expect(value["hash_state"] == "verified" && value["video_sha256"] == mine_teleop::sha256_file(recordings / "02-closed.mp4"), "independent archive failed to fill actual deferred digest");
-  expect(uploader.process_once().action == "idle" && uploader.backlog()["pending_segments"] == 0, "unfinished metadata defaulted to pending after archive");
-  std::filesystem::remove_all(root);
 }
 
 }  // namespace
@@ -5433,8 +5378,6 @@ int main() {
       {"native_driver_to_vehicle_signaling_control_payload", test_native_driver_to_vehicle_signaling_control_payload},
       {"driver_console_page_keeps_waiting_state_during_background_intent_refresh", test_driver_console_page_keeps_waiting_state_during_background_intent_refresh},
       {"driver_login_lists_only_authorized_vehicles", test_driver_login_lists_only_authorized_vehicles},
-      {"local_archive_uploader_is_atomic_and_resumable", test_local_archive_uploader_is_atomic_and_resumable},
-      {"uploader_requires_closed_fragment_and_defers_digest", test_uploader_requires_closed_fragment_and_defers_digest},
   };
   int failures = 0;
   for (const auto& [name, test] : tests) {

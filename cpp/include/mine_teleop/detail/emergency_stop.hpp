@@ -43,8 +43,8 @@ class EmergencyStopReceiver {
         return reject("emergency_authority_or_reset_retired");
       const auto attempt = stop.at("media_attempt").get<std::string>();
       if (attempt.empty() || attempt.size() > 128 || (data_channel && attempt != media_attempt)) return reject("emergency_media_attempt_retired");
-      if (!command.seq || ControlTransportStamp::uint(message, "seq") != command.seq || ControlTransportStamp::uint(message, "intent_seq") == 0 || max_command_age_ms <= 0 || now_utc < 0 || command.sent_at_utc_ms < 0 ||
-          (command.sent_at_utc_ms <= now_utc ? now_utc - command.sent_at_utc_ms > max_command_age_ms : command.sent_at_utc_ms - now_utc > max_command_age_ms))
+      static_cast<void>(now_utc);
+      if (!command.seq || ControlTransportStamp::uint(message, "seq") != command.seq || ControlTransportStamp::uint(message, "intent_seq") == 0 || max_command_age_ms <= 0 || command.sent_at_utc_ms < 0)
         return reject("emergency_command_expired");
       const auto mac = message.at("native_mac").get<std::string>();
       for (const auto& entry : entries_) if (entry && entry->seq == command.seq) {

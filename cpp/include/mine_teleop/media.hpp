@@ -268,6 +268,12 @@ class CameraFrameSource {
   std::uint64_t v4l2_dequeue_eagain_count_{0};
   std::int64_t last_read_duration_ms_{0};
   bool last_capture_used_device_timestamp_{false};
+  std::chrono::steady_clock::time_point v4l2_streamon_steady_at_{};
+  std::chrono::steady_clock::time_point last_v4l2_poll_started_{};
+  std::chrono::steady_clock::time_point last_v4l2_dqbuf_finished_{};
+  bool last_v4l2_queued_before_poll_{false};
+  std::int64_t v4l2_clock_offset_us_{0};
+  bool v4l2_clock_offset_active_{false};
   bool v4l2_timeperframe_readback_{false};
   bool v4l2_timeperframe_set_accepted_{false};
   std::uint32_t v4l2_set_timeperframe_numerator_{0};
@@ -285,7 +291,6 @@ class VehicleMediaRuntime {
       std::string signaling_url,
       std::string device_token,
       int frame_timeout_ms = 3000,
-      std::filesystem::path recording_root = {},
       std::optional<std::string> forced_codec = std::nullopt,
       int simulate_primary_failure_after_frames = 0,
       std::string connection_id = {},

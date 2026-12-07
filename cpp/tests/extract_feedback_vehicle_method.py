@@ -3,12 +3,12 @@ import argparse
 from pathlib import Path
 
 p = argparse.ArgumentParser()
-p.add_argument('--source', required=True)
+p.add_argument('--source', nargs='+', required=True)
 p.add_argument('--output', required=True)
 p.add_argument('--startup-output', required=True)
 p.add_argument('--result-output', required=True)
 a = p.parse_args()
-source = Path(a.source).read_text()
+source = '\n'.join(Path(src).read_text() for src in a.source).replace('VehicleMediaRuntime::Impl::', '')
 
 def extract(anchor, after=0):
     start = source.index(anchor, after)
@@ -22,20 +22,17 @@ def extract(anchor, after=0):
                 return source[start:index + 1] + '\n'
     raise RuntimeError('vehicle method is incomplete: ' + anchor)
 
-helper = extract('  bool cloud_control_authority_live_locked() const {')
+helper = extract('bool cloud_control_authority_live_locked() const {')
 ordering_start = source.index('            std::vector<Json> ordered_status;',
-                             source.index('  void native_control_websocket_loop('))
+                             source.index('void native_control_websocket_loop('))
 ordering_end = source.index('            for (const auto& status : ordered_status)', ordering_start)
 ordering = ('  std::vector<Json> ordered_pending_status() const {\n'
             '    const auto& statuses = pending_control_status;\n' +
             source[ordering_start:ordering_end] +
             '    return ordered_status;\n  }\n')
-Path(a.output).write_text(helper + extract('  void send_control_status_locked(Json message) {') + ordering)
-Path(a.startup_output).write_text(helper + extract('  [[nodiscard]] bool start_control_service() {'))
+Path(a.output).write_text(helper + extract('void send_control_status_locked(Json message) {') + ordering)
+Path(a.startup_output).write_text(helper + extract('[[nodiscard]] bool start_control_service() {'))
 
-# Compile the unchanged result initializer, RAII publisher and early guard.
-# The fixture supplies only the surrounding runtime state and trace sink; this
-# checks the actual published/MACed result, not source-string or trace presence.
 start = source.index('      Json result_message = {{"event", "vehicle_control_result"}')
 end = source.index('      const bool stale_safe_heartbeat =', start)
 guard = extract('      if (stop_requested || control_inhibited ||', end)

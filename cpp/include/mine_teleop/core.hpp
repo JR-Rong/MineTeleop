@@ -91,9 +91,7 @@ struct ControlCommand {
   bool recovery_sample_healthy{true};
   std::uint64_t recovery_bad_sample_revision{0};
   std::uint64_t recovery_brake_revision{0};
-  // Signed only after the vehicle advertised transient-hold-v1. The transient
-  // video flag is only meaningful with critical_video_ready=false.
-  bool transient_hold_capable{false};
+  // Meaningful with critical_video_ready=false (stale/muted vs fault).
   bool critical_video_transient{false};
 
   void validate() const;
@@ -361,14 +359,14 @@ enum class SafetyState {
   Init,
   Standby,
   ControlActive,
-  Degraded,
+  Hold,
   TimeoutBrake,
   Estop,
   Fault,
 };
 
 std::string_view to_string(SafetyState state);
-enum class ControlRecoveryCause { CriticalVideo, TimeSynchronization, InputLease, ControlLink, ReadinessHistory };
+enum class ControlRecoveryCause { CriticalVideo, InputLease, ControlLink, ReadinessHistory };
 std::string_view to_string(ControlRecoveryCause cause);
 
 struct DecelerationStage {
@@ -484,8 +482,8 @@ struct CloudConfig {
 [[nodiscard]] bool ice_transport_policy_is_valid(std::string_view value);
 
 struct VehicleRuntimeConfig {
-  // Internal only: zero keeps the reviewed default closed. Not YAML-loaded.
-  int experimental_direct_authority_max_ms{0};
+  // Lightweight P2P short lease ceiling (60s product default; 0 disables).
+  int experimental_direct_authority_max_ms{60 * 1000};
   bool control_enabled{true};
   bool media_enabled{true};
   bool mock_control_diagnostic{false};
@@ -520,25 +518,6 @@ struct CameraConfig {
   int capture_height{720};
   int capture_fps{30};
   std::string realtime_profile;
-  std::string record_profile;
-};
-
-struct RecordingConfig {
-  bool enabled{false};
-  std::filesystem::path root_dir{".local/recordings"};
-  double min_free_gb{5.0};
-  double delete_uploaded_when_below_free_gb{2.0};
-  bool delete_unuploaded_when_below_free_gb{false};
-};
-
-struct UploadConfig {
-  bool enabled{false};
-  std::string backend{"local_archive"};
-  double max_bandwidth_mbps{5.0};
-  int trigger_segments{20};
-  bool trigger_network_idle{true};
-  int retry_initial_seconds{10};
-  int retry_max_seconds{600};
 };
 
 struct VehicleAdapterConfig {
@@ -581,7 +560,7 @@ struct FieldSafetyConfig {
   double max_steering_angle_deg{30.0};
   bool require_can_feedback_before_control{true};
   bool require_local_estop_reset{true};
-  bool require_time_sync{true};
+  bool require_time_sync{false};
   int max_time_sync_uncertainty_ms{100};
   int time_sync_interval_ms{30000};
   int time_sync_samples{7};
@@ -594,16 +573,12 @@ struct VehicleConfig {
   VehicleRuntimeConfig runtime;
   ControlConfig control;
   std::vector<MediaProfile> realtime_profiles;
-  std::vector<MediaProfile> record_profiles;
   std::vector<CameraConfig> cameras;
-  RecordingConfig recording;
-  UploadConfig upload;
   VehicleAdapterConfig vehicle_adapter;
   HardwareConfig hardware;
   FieldSafetyConfig field_safety;
 
   [[nodiscard]] const MediaProfile& realtime_profile(std::string_view name) const;
-  [[nodiscard]] const MediaProfile& record_profile(std::string_view name) const;
   [[nodiscard]] std::vector<CameraConfig> enabled_cameras() const;
   [[nodiscard]] Json redacted_summary() const;
 };
@@ -908,7 +883,6 @@ class VehicleControlService {
   [[nodiscard]] bool control_braking_wait() const { return control_braking_wait_; }
   [[nodiscard]] ControlRecoveryCause control_recovery_cause() const { return recovery_cause_; }
   [[nodiscard]] bool driver_critical_video_ready() const { return driver_critical_video_ready_; }
-  [[nodiscard]] bool driver_time_sync_ready() const { return driver_time_sync_ready_; }
   [[nodiscard]] bool operator_input_ready() const { return operator_input_ready_; }
   [[nodiscard]] bool recovery_samples_healthy() const { return recovery_samples_healthy_; }
   [[nodiscard]] std::uint64_t recovery_bad_sample_revision() const { return recovery_bad_sample_revision_; }
@@ -979,8 +953,7 @@ class VehicleControlService {
   int default_speed_pid_max_dt_ms_{100};
   double default_motor_torque_rise_rate_nm_per_s_{
       kDefaultMotorTorqueRiseRateNmPerSecond};
-  int speed_feedback_timeout_ms_{200};
-  double hard_overspeed_margin_kph_{3.6};
+
   Json control_limits_;
   int telemetry_interval_ms_;
   int degraded_timeout_ms_;
@@ -993,18 +966,17 @@ class VehicleControlService {
   std::optional<SessionControlProfileResult> last_session_profile_result_;
   std::optional<ControlCommand> last_effective_command_;
   bool adapter_safe_stop_active_{false};
+  bool timeout_profile_revoked_{false};
   bool timing_rearm_required_{false};
   bool control_braking_wait_{false};
   bool recovery_brake_hold_{false};
   ControlRecoveryCause recovery_cause_{ControlRecoveryCause::CriticalVideo};
   bool driver_critical_video_ready_{true};
-  bool driver_time_sync_ready_{true};
   bool operator_input_ready_{true};
   bool driver_control_link_ready_{true};
   bool recovery_samples_healthy_{true};
   std::uint64_t recovery_bad_sample_revision_{0};
   std::uint64_t recovery_brake_revision_{0};
-  bool transient_hold_negotiated_{false};
   bool driver_critical_video_transient_{false};
   bool vehicle_video_transient_{false};
   std::optional<ControlOutput> hold_output_;

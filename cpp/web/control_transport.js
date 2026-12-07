@@ -154,7 +154,7 @@
       const captured = key;
       notifyPending(() => onPending(() => { const current = scope(); return current && scopeKey(current) === captured; }));
     };
-    function receive(message) {
+    function receive(message, rawJson) {
       const current = scope();
       if (current && key !== scopeKey(current)) { key = scopeKey(current); lastSeen = revision = 0; results.length = 0; negotiated = false; epoch = 0; feedback = {}; statuses.clear(); }
       if (current && message?.protocol === protocol && message.event === 'vehicle_control_status') {
@@ -164,9 +164,10 @@
             !['vehicle_telemetry','vcu_handshake_status','session_control_profile_status','control_command_rejected'].includes(kind) ||
             !Number.isSafeInteger(message.status.control_status_seq) || message.status.control_status_seq <= 0) return false;
         if (key !== scopeKey(current)) { key = scopeKey(current); lastSeen = revision = 0; results.length = 0; negotiated = false; epoch = 0; feedback = {}; statuses.clear(); }
-        const old = statuses.get(kind);
+        const old = statuses.get(kind)?.message;
         if (!old || stamp.epoch > old.feedback_transport.epoch || (stamp.epoch === old.feedback_transport.epoch && message.status.control_status_seq > old.status.control_status_seq)) {
-          statuses.set(kind, message); notify();
+          const raw = typeof rawJson === 'string' && rawJson.length <= 64 * 1024 ? rawJson : null;
+          statuses.set(kind, {message, raw}); notify();
         }
         return true;
       }
@@ -208,7 +209,8 @@
       const capturedKey = scopeKey(current);
       if (key !== capturedKey) { key = capturedKey; lastSeen = revision = 0; results.length = 0; negotiated = false; epoch = 0; feedback = {}; statuses.clear(); }
       const sentEntry = results[0], sentResult = sentEntry?.message, sentResultReceivedAt = sentEntry?.receivedAt,
-        sentStatuses = [...statuses.values()], started = now(); busy = true;
+        sentStatusEntries = [...statuses.values()], sentStatuses = sentStatusEntries.map(entry => entry.message),
+        hasStatusRaw = sentStatusEntries.some(entry => typeof entry.raw === 'string'), started = now(); busy = true;
       let completed = false, acceptedResponse = false;
       try {
         const response = await request.run('/api/control-transport/bridge', {
@@ -218,13 +220,14 @@
           ...(current.ready === true && !canSend() ? {dc_send_ready: false} : {}),
           ...(sentResult ? {vehicle_result: sentResult} : {}),
           ...(sentStatuses.length ? {vehicle_statuses: sentStatuses} : {}),
+          ...(hasStatusRaw ? {vehicle_statuses_raw: sentStatusEntries.map(entry => entry.raw)} : {}),
         }, capturedKey);
         completed = true;
         const latest = scope();
         if (!latest || scopeKey(latest) !== capturedKey || response?.protocol !== protocol) return;
         acceptedResponse = true;
         if (sentEntry && results[0] === sentEntry) results.shift();
-        for (const status of sentStatuses) if (statuses.get(status.status.event) === status) statuses.delete(status.status.event);
+        for (const entry of sentStatusEntries) if (statuses.get(entry.message.status.event) === entry) statuses.delete(entry.message.status.event);
         feedback = response.feedback_transport || {};
         negotiated = response.enabled === true && Number.isSafeInteger(response.transport?.epoch) && response.transport.epoch > 0;
         epoch = negotiated ? response.transport.epoch : 0;

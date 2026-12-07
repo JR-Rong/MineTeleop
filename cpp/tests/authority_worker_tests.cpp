@@ -114,7 +114,7 @@ int main(int argc,char** argv){
   ThrowAdapter::throw_stop=false;Worker expiry;initialize(expiry);
   expiry.direct_authority.begin_request("expiry",0);
   DirectAuthorityGrant grant{"issuer","vehicle-001","driver-001","session-001","expiry",1,1,1,0,600,600};
-  expect(expiry.direct_authority.accept_authenticated_cloud(grant.json(),0,0,0),"expiry grant rejected");
+  expect(expiry.direct_authority.accept_authenticated_cloud(grant.json(),0),"expiry grant rejected");
   ThrowAdapter::throw_stop=true;fixture_mono=601;
   expiry.tick_control_service();
   expect(!expiry.control_service_started&&!expiry.control_service&&expiry.diagnostics>=2,"expiry stop failure escaped or was silently swallowed");

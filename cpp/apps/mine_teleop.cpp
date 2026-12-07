@@ -4,7 +4,6 @@
 #include "mine_teleop/platform.hpp"
 #include "mine_teleop/server.hpp"
 #include "mine_teleop/session_logs.hpp"
-#include "mine_teleop/upload.hpp"
 #include "mine_teleop/video.hpp"
 
 #include <algorithm>
@@ -168,7 +167,6 @@ Usage:
   mine-teleop vehicle-agent [options]
   mine-teleop vehicle-media-agent [options]
   mine-teleop vehicle-runtime [options]
-  mine-teleop vehicle-uploader [options]
   mine-teleop signaling-server [options]
   mine-teleop driver-console [options]
   mine-teleop media-probe
@@ -242,19 +240,10 @@ Vehicle media options:
   --capture-interval-ms N       optional interval between capture rounds
   --frame-timeout-ms N          native camera timeout (default 3000)
   --simulate-primary-failure-after-frames N  bench-only NVENC failover injection
-  --record                      reuse encoded H.264/H.265 packets for MP4 segments
-  --recording-root PATH         recording destination (defaults to config)
 
 Unified vehicle runtime:
-  vehicle-runtime reads control/media/recording settings and the device-token
+  vehicle-runtime reads control/media settings and the device-token
   file from the vehicle YAML, then supervises both foreground services.
-
-Vehicle uploader options:
-  --config PATH                 vehicle YAML (default configs/vehicle-agent.dev.yaml)
-  --recording-root PATH         override configured recording root
-  --archive-root PATH           local archive destination (default .local/archive)
-  --service                     keep scanning until terminated
-  --poll-interval-ms N          service scan interval (default 5000)
 
 Native smoke options:
   --signaling-http-url URL      signaling origin (default http://127.0.0.1:8765)
@@ -544,7 +533,6 @@ struct VehicleMediaLaunch {
   std::string signaling_url;
   std::string device_token;
   int frame_timeout_ms{3000};
-  std::filesystem::path recording_root;
   std::optional<std::string> forced_codec;
   int simulate_primary_failure_after_frames{0};
   std::string connection_id;
@@ -591,7 +579,6 @@ int run_vehicle_media_loop(const VehicleMediaLaunch& launch, bool service) {
           launch.signaling_url,
           launch.device_token,
           launch.frame_timeout_ms,
-          launch.recording_root,
           launch.forced_codec,
           launch.simulate_primary_failure_after_frames,
           launch.connection_id,
@@ -711,10 +698,6 @@ int run_vehicle_media_agent(const Arguments& arguments) {
   auto config = mine_teleop::load_vehicle_config(arguments.value("--config", "configs/vehicle-agent.dev.yaml"));
   apply_ice_transport_policy_override(arguments, config.cloud.ice_transport_policy);
   const auto token = device_token(arguments, config);
-  const auto recording_root =
-      arguments.has("--record") || config.recording.enabled
-          ? std::filesystem::path(arguments.value("--recording-root", config.recording.root_dir.string()))
-          : std::filesystem::path{};
   std::optional<std::string> forced_codec;
   if (arguments.has("--codec")) forced_codec = arguments.value("--codec");
   const bool service = arguments.has("--service");
@@ -724,7 +707,6 @@ int run_vehicle_media_agent(const Arguments& arguments) {
           arguments.value("--signaling-http-url", config.cloud.signaling_url),
           token,
           arguments.integer("--frame-timeout-ms", config.runtime.media_frame_timeout_ms),
-          recording_root,
           forced_codec,
           arguments.integer("--simulate-primary-failure-after-frames", 0),
           "vehicle-media-" + mine_teleop::random_token(12),
@@ -810,14 +792,12 @@ int run_vehicle_runtime(const Arguments& arguments) {
     }
     if (config.runtime.media_enabled) {
       const auto pid = spawn_service("media", [config, token, connection_id] {
-        const auto recording_root = config.recording.enabled ? config.recording.root_dir : std::filesystem::path{};
         return run_vehicle_media_loop(
             {
                 config,
                 config.cloud.signaling_url,
                 token,
                 config.runtime.media_frame_timeout_ms,
-                recording_root,
                 std::nullopt,
                 0,
                 connection_id,
@@ -843,7 +823,6 @@ int run_vehicle_runtime(const Arguments& arguments) {
                    {"control_enabled", config.runtime.control_enabled},
                    {"control_transport", config.runtime.control_enabled ? "native_signaling_websocket" : "disabled"},
                    {"media_enabled", config.runtime.media_enabled},
-                   {"recording_enabled", config.recording.enabled},
                    {"vehicle_adapter_type", config.vehicle_adapter.type},
                    {"can_interface", config.hardware.can_interface},
                    {"can_bitrate", config.hardware.can_bitrate},
@@ -876,25 +855,6 @@ int run_vehicle_runtime(const Arguments& arguments) {
   if (!child_exited) return 2;
   const auto code = wait_status_code(first_status);
   return code == 0 ? 1 : code;
-}
-
-int run_vehicle_uploader(const Arguments& arguments) {
-  const auto config = mine_teleop::load_vehicle_config(arguments.value("--config", "configs/vehicle-agent.dev.yaml"));
-  mine_teleop::LocalArchiveUploader uploader(
-      arguments.value("--recording-root", config.recording.root_dir.string()),
-      arguments.value("--archive-root", ".local/archive"),
-      config.upload.max_bandwidth_mbps);
-  const bool service = arguments.has("--service") || arguments.has("--service-mode");
-  const int poll_interval_ms = arguments.integer("--poll-interval-ms", 5000);
-  if (poll_interval_ms <= 0) throw std::invalid_argument("--poll-interval-ms must be positive");
-  do {
-    const auto result = uploader.process_once();
-    auto record = result.to_json();
-    record["backlog"] = uploader.backlog();
-    std::cout << record.dump() << std::endl;
-    if (!service) return result.action == "failed" ? 2 : 0;
-    if (result.action == "idle") std::this_thread::sleep_for(std::chrono::milliseconds(poll_interval_ms));
-  } while (true);
 }
 
 int run_http_health(const Arguments& arguments) {
@@ -1106,7 +1066,6 @@ int main(int argc, char** argv) {
       }
       return run_vehicle_runtime(arguments);
     }
-    if (command == "vehicle-uploader") return run_vehicle_uploader(arguments);
     if (command == "http-health") return run_http_health(arguments);
     if (command == "time-sync") return run_time_sync(arguments);
     if (command == "vehicle-online") return run_vehicle_online(arguments);

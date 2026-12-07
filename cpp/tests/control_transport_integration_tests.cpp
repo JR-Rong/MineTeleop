@@ -31,7 +31,7 @@ struct DriverConsoleTransportTestAccess {
     const bool timely = result.wait_for(std::chrono::seconds(1)) == std::future_status::ready;
     state_lock.unlock(); control_lock.unlock(); signal_lock.unlock();
     const auto value = result.get();
-    return timely && !value.clock.synchronized && !value.readiness.ready;
+    return timely && !value.clock.synchronized;
   }
   static bool status_does_not_wait_for_signaling(DriverConsoleRuntime& runtime) {
     std::unique_lock lock(runtime.signaling_websocket_mutex_);
@@ -190,12 +190,7 @@ struct Fixture {
         feedback_enabled(feedback), direct_enabled(direct), transient_hold(transient) {
     drain_backlog = transient || tick_vehicle;
     SignalingServerConfig config;
-    if (direct_enabled) {
-      authority_directory = std::filesystem::temp_directory_path() / ("mine-direct-loopback-" + std::to_string(steady()));
-      std::filesystem::create_directory(authority_directory);
-      config.experimental_direct_authority_lease_ms = 600; // REVIEW fixture only; all product defaults remain disabled.
-      config.experimental_direct_authority_journal = authority_directory / "authority.json";
-    }
+    config.experimental_direct_authority_lease_ms = direct_enabled ? 600 : 0;
     config.driver_passwords = {{"transport-driver", "fixture-password"}};
     config.device_tokens = {{vehicle_name, "fixture-device"}};
     config.driver_vehicle_permissions = {{"transport-driver", {vehicle_name}}};
@@ -231,7 +226,7 @@ struct Fixture {
       car_authority.configure(authority.at("issuer").get<std::string>(), vehicle_name, "transport-driver", session, generation, 600);
     }
     auto config_vehicle = load_vehicle_config("configs/vehicle-agent.dev.yaml"); config_vehicle.vehicle_id = vehicle_name;
-    if (transient_hold) { config_vehicle.control.control_timeout_ms = 1200; config_vehicle.control.transient_hold.enabled = true; }
+    if (transient_hold) { config_vehicle.control.control_timeout_ms = 1200; config_vehicle.control.transient_hold.enabled = true; config_vehicle.control.transient_hold.max_hold_ms = 700; } else { config_vehicle.control.transient_hold.enabled = false; }
     const auto make_adapter = [this] { auto adapter = std::make_unique<MockVehicleAdapter>(); mock_adapter = adapter.get(); return adapter; };
     if (transient_hold || tick_vehicle) {
       // The hold fails closed on a reversed clock, as it must. utc() is wall time, which steps backwards in some VMs
@@ -265,8 +260,7 @@ struct Fixture {
                      {"media_negotiation_id", media_attempt}, {"control_transport_capability", kControlTransportCapability},
                      {"emergency_stop_capability", direct_enabled ? kEmergencyStopCapability : std::string_view{}},
                      {"feedback_transport_capability", feedback_enabled ? kFeedbackTransportCapability : std::string_view{}},
-                     {"transient_hold_capability", transient_hold ? kTransientHoldCapability : std::string_view{}},
-                     {"transient_hold", transient_hold ? Json{{"control_tolerance_ms", 1000}, {"video_tolerance_ms", 1200}, {"max_hold_ms", 700}} : Json(nullptr)}}}});
+                     {"control_tolerance_ms", transient_hold ? 1000 : 0}}}});
     static_cast<void>(http.post_json_response(base + "/signaling/" + session + "/messages", offer));
     static_cast<void>(driver->poll_signaling());
     if (!defer_owner) input();
@@ -307,8 +301,8 @@ struct Fixture {
           {"nonce", nonce}, {"maximum_duration_ms", 600}, {"retired_authority_epoch", retired}});
       const auto response_received_ms = steady();
       std::lock_guard lock(car_mutex);
-      const auto accepted_at_ms = steady(), accepted_at_utc_ms = utc();
-      if (car_authority.accept_authenticated_cloud(grant, accepted_at_ms, accepted_at_utc_ms, 0)) {
+      const auto accepted_at_ms = steady();
+      if (car_authority.accept_authenticated_cloud(grant, accepted_at_ms)) {
         car_control_lease_expiry = direct_authority_control_lease_expiry(grant);
         return;
       }
@@ -329,7 +323,7 @@ struct Fixture {
           {"lock_wait_ms", accepted_at_ms - response_received_ms},
           {"request_elapsed_ms", request_elapsed_ms},
           {"response_duration_ms", parsed.duration_ms},
-          {"response_remaining_utc_ms", parsed.expires_utc_ms - accepted_at_utc_ms},
+          {"response_remaining_utc_ms", parsed.expires_utc_ms - utc()},
           {"response_epoch", parsed.epoch}, {"response_lease_seq", parsed.lease_seq},
           {"retired_epoch", retired}, {"previous_authority", previous_authority},
           {"current_authority", car_authority.status(accepted_at_ms)}}.dump());
@@ -1012,7 +1006,33 @@ void actual_feedback_selection_is_independent_and_rejects_retired_statuses() {
   const auto batch = fixture.driver->control_transport_bridge(request);
   expect(batch.at("statuses").size() == 2 && batch.at("statuses").front().at("control_status_seq") == 4 &&
       batch.at("statuses").back().at("control_status_seq") == 5, "four-kind batch advanced global watermark before ordering snapshots");
-  fixture.feedback_status_sequence = 5;
+  // Simulate V8 JSON.parse + JSON.stringify coercing whole-number doubles (0.0 -> 0, 1.0 -> 1)
+  // on DataChannel vehicle_telemetry while vehicle_statuses_raw preserves the signed C++ wire string.
+  Json float_status = {{"event", "vehicle_control_status"}, {"protocol", kControlTransportCapability},
+      {"session_id", fixture.session}, {"vehicle_id", fixture.vehicle_name}, {"driver_id", "transport-driver"},
+      {"feedback_transport", fixture.feedback_fence.state()},
+      {"status", {{"event", "vehicle_telemetry"}, {"session_id", fixture.session},
+          {"vehicle_id", fixture.vehicle_name}, {"driver_id", "transport-driver"},
+          {"control_status_seq", 6}, {"speed_mps", 0.0}, {"brake_feedback", 1.0}}}};
+  float_status["vehicle_mac"] = transport_message_mac(float_status, fixture.signing_key, true);
+  const std::string float_wire = float_status.dump();
+  Json v8_coerced = float_status;
+  v8_coerced["status"]["speed_mps"] = 0;
+  v8_coerced["status"]["brake_feedback"] = 1;
+  request = fixture.scope(true);
+  request["vehicle_statuses"] = Json::array({v8_coerced});
+  expect(fixture.driver->control_transport_bridge(request).at("statuses").empty(),
+      "coerced integer JSON unexpectedly passed float MAC without raw wire string");
+  Json mismatched_raw = float_status;
+  mismatched_raw["status"]["speed_mps"] = 2.5;
+  request["vehicle_statuses_raw"] = Json::array({mismatched_raw.dump()});
+  expect(fixture.driver->control_transport_bridge(request).at("statuses").empty(),
+      "mismatched raw wire string bypassed equality guard");
+  request["vehicle_statuses_raw"] = Json::array({float_wire});
+  const auto preserved = fixture.driver->control_transport_bridge(request);
+  expect(preserved.at("statuses").size() == 1 && preserved.at("statuses").front().at("control_status_seq") == 6,
+      "raw wire JSON preservation failed to authenticate whole-number float telemetry over DC");
+  fixture.feedback_status_sequence = 6;
   // Old epoch high seq traverses the actual cloud cache/socket as well.
   fixture.vehicle_socket.send_json(fixture.feedback_status(std::numeric_limits<std::uint64_t>::max(), old_feedback));
   fixture.drop_dc_feedback = true; ready = false; deadline = steady() + 3000;
@@ -1034,7 +1054,8 @@ void actual_feedback_selection_is_independent_and_rejects_retired_statuses() {
   fixture.vehicle_socket.send_json(fixture.feedback_status(++fixture.feedback_status_sequence, fixture.feedback_fence.state()));
   deadline = steady() + 1500;
   while (steady() < deadline && fixture.received_statuses.empty()) fixture.pump(true);
-  expect(fixture.received_statuses.size() == 1 && fixture.received_statuses.front().at("control_status_seq") == 6,
+  expect(fixture.received_statuses.size() == 1 &&
+      fixture.received_statuses.front().at("control_status_seq") == fixture.feedback_status_sequence,
       "retired high sequence poisoned actual cloud WSS status cache/socket watermark: received=" +
           Json(fixture.received_statuses).dump() + ", feedback=" + fixture.feedback_fence.state().dump());
 }
@@ -1460,12 +1481,7 @@ void transient_hold_absorbs_short_spikes_and_escalates_long_outage(std::int64_t&
   Fixture fixture(false, false, false, "cloud_only", false, true);
   StallReport report{fixture, gap_ms};
   drive_until_motion(fixture, true);
-  {
-    std::lock_guard lock(fixture.car_mutex);
-    expect(fixture.last_received_payload.value("transient_hold", "") == "transient-hold-v1" &&
-               fixture.last_received_payload.contains("critical_video_transient"),
-        "the driver did not declare transient-hold-v1 on its signed command: " + fixture.last_received_payload.dump());
-  }
+
   Cut cut;
   cut_vehicle_delivery(fixture, 450, cut);
   Json timing;
@@ -1494,32 +1510,19 @@ void transient_hold_absorbs_short_spikes_and_escalates_long_outage(std::int64_t&
       "long outage escalated for the wrong reason: " + summary(outage, timing));
   expect(vehicle_view(fixture).output.brake_feedback >= 1.0, "escalation did not apply the full braking-wait brake");
 }
-void transient_hold_budget_escalates_repeated_spikes(std::int64_t& gap_ms) {
+void transient_hold_absorbs_repeated_spikes_without_sliding_budget(std::int64_t& gap_ms) {
   Fixture fixture(false, false, false, "cloud_only", false, true);
   StallReport report{fixture, gap_ms};
   drive_until_motion(fixture, true);
-  Cut total;
-  bool escalated = false;
-  int spikes = 0;
-  for (int spike = 0; spike < 8 && !escalated; ++spike) {
-    ++spikes;
+  for (int spike = 0; spike < 7; ++spike) {
     Cut cut;
     cut_vehicle_delivery(fixture, 420, cut);
     const auto settle = steady() + 600;
-    while (steady() < settle) { fixture.pump(false); static_cast<void>(observe(fixture, cut)); }
-    total.longest_pump_ms = std::max(total.longest_pump_ms, cut.longest_pump_ms);
-    // The failure summary must describe the whole sequence, not only the pump times.
-    total.saw_hold = total.saw_hold || cut.saw_hold;
-    total.saw_wait = total.saw_wait || cut.saw_wait;
-    total.max_throttle_in_hold = std::max(total.max_throttle_in_hold, cut.max_throttle_in_hold);
-    total.min_brake_in_hold = std::min(total.min_brake_in_hold, cut.min_brake_in_hold);
-    total.timeline = cut.timeline;  // The spike that ended the sequence is the one worth reading.
-    escalated = cut.saw_wait;
+    Json timing;
+    while (steady() < settle) { fixture.pump(false); timing = observe(fixture, cut); }
+    expect(cut.saw_hold && !cut.saw_wait,
+        "repeated spike escalated under deleted sliding budget: " + summary(cut, timing));
   }
-  const auto timing = vehicle_timing(fixture);
-  const auto reason = last_hold_field(timing, "escalation_reason");
-  expect(escalated && (reason == "budget_count_exceeded" || reason == "budget_time_exceeded"),
-      "repeated spikes did not exhaust the hold budget after " + std::to_string(spikes) + " spikes: " + summary(total, timing));
 }
 // Same network event, vehicle without the hold: the spike still becomes a braking wait.
 void vehicle_without_hold_brakes_on_the_same_spike(std::int64_t& gap_ms) {
@@ -1532,16 +1535,12 @@ void vehicle_without_hold_brakes_on_the_same_spike(std::int64_t& gap_ms) {
   Json timing;
   while (steady() < settle) { fixture.pump(false); timing = observe(fixture, cut); }
   expect(!cut.saw_hold, "a vehicle without the hold entered one: " + summary(cut, timing));
-  {
-    std::lock_guard lock(fixture.car_mutex);
-    expect(!fixture.last_received_payload.contains("transient_hold") && !fixture.last_received_payload.contains("critical_video_transient"),
-        "the driver declared transient-hold-v1 to a vehicle that never offered it: " + fixture.last_received_payload.dump());
-  }
+
   expect(cut.saw_wait, "the same 450 ms gap did not brake a vehicle without the hold: " + summary(cut, timing));
 }
 void transient_hold_scenarios() {
   run_hold_scenario(transient_hold_absorbs_short_spikes_and_escalates_long_outage);
-  run_hold_scenario(transient_hold_budget_escalates_repeated_spikes);
+  run_hold_scenario(transient_hold_absorbs_repeated_spikes_without_sliding_budget);
   run_hold_scenario(vehicle_without_hold_brakes_on_the_same_spike);
   std::cout << "Transient hold over the real loopback path: short spike held and resumed without a re-press, long outage and repeated spikes escalated, legacy vehicle braked\n";
 }

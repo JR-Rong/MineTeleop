@@ -6,7 +6,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const crypto = require('node:crypto');
 const controlLogic = require('../web/control_logic.js');
-const sourcePath = path.resolve(__dirname, '../src/server.cpp');
+const sourcePath = path.resolve(__dirname, '../web/console_page.html');
 const source = fs.readFileSync(sourcePath, 'utf8');
 function section(start, end) {
   const begin = source.indexOf(start), stop = source.indexOf(end, begin);

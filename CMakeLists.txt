@@ -24,6 +24,8 @@ option(
   OFF
 )
 option(MINE_TELEOP_BUILD_CONTROL_CLIENT "Build the portable control client" ON)
+option(MINE_TELEOP_DESKTOP_NATIVE_RECEIVER "Enable native GStreamer receiver and DataChannel control in mine-teleop-desktop when available" ON)
+option(MINE_TELEOP_REQUIRE_DESKTOP_NATIVE_RECEIVER "Fail CMake configuration if native GStreamer packages for mine-teleop-desktop are missing" OFF)
 option(MINE_TELEOP_BUILD_SIGNALING_SERVER "Build the standalone signaling server" ON)
 option(MINE_TELEOP_BUILD_VEHICLE_RUNTIME "Build Linux vehicle media and packaging targets" ${MINE_TELEOP_VEHICLE_DEFAULT})
 option(MINE_TELEOP_BUILD_BENCH_PROBES "Build explicit camera bench tools (never automatic tests)" OFF)
@@ -117,8 +119,19 @@ mine_teleop_make_adjacent_raw_literals(
   MINE_TELEOP_CONTROL_LOGIC_JS_CHUNK_COUNT
   MINE_TELEOP_CONTROL_LOGIC_JS_MAX_CHUNK_BYTES
 )
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/cpp/web/console_page.html" MINE_TELEOP_CONSOLE_PAGE_HTML)
+string(REPLACE "\r\n" "\n" MINE_TELEOP_CONSOLE_PAGE_HTML "${MINE_TELEOP_CONSOLE_PAGE_HTML}")
+string(REPLACE "\r" "\n" MINE_TELEOP_CONSOLE_PAGE_HTML "${MINE_TELEOP_CONSOLE_PAGE_HTML}")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/cpp/web/console_page.html")
+mine_teleop_make_adjacent_raw_literals(
+  "${MINE_TELEOP_CONSOLE_PAGE_HTML}"
+  "MT_CONSOLE_HTML"
+  MINE_TELEOP_CONSOLE_PAGE_HTML_LITERALS
+  MINE_TELEOP_CONSOLE_PAGE_HTML_CHUNK_COUNT
+  MINE_TELEOP_CONSOLE_PAGE_HTML_MAX_CHUNK_BYTES
+)
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated/mine_teleop")
-file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/cpp/src/server.cpp" MINE_TELEOP_CONSOLE_CPP_SHA256)
+file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/cpp/web/console_page.html" MINE_TELEOP_CONSOLE_CPP_SHA256)
 string(SHA256 MINE_TELEOP_CONSOLE_SOURCE_SHA256
   "${MINE_TELEOP_CONSOLE_CPP_SHA256}|${MINE_TELEOP_CONTROL_LOGIC_JS}")
 configure_file(
@@ -126,18 +139,6 @@ configure_file(
   "${CMAKE_CURRENT_BINARY_DIR}/generated/mine_teleop/control_logic_js.hpp"
   @ONLY
 )
-
-set(MINE_TELEOP_SERVER_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/cpp/src/server.cpp")
-set(MINE_TELEOP_GENERATED_SERVER_SOURCE "${CMAKE_CURRENT_BINARY_DIR}/generated/src/server.cpp")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${MINE_TELEOP_SERVER_SOURCE}")
-# Keep server.cpp as the canonical source while compiling a byte-equivalent
-# generated copy whose large HTML raw strings are safe for MSVC.
-mine_teleop_split_cpp_raw_literals(
-  "${MINE_TELEOP_SERVER_SOURCE}"
-  "${MINE_TELEOP_GENERATED_SERVER_SOURCE}"
-  "HTML"
-)
-set_source_files_properties("${MINE_TELEOP_GENERATED_SERVER_SOURCE}" PROPERTIES GENERATED TRUE)
 
 function(mine_teleop_enable_warnings target)
   if(MSVC)
@@ -158,11 +159,18 @@ mine_teleop_enable_warnings(mine_teleop_vcu)
 # This library is the shared protocol/session/HTTP core used by all control
 # packages. It intentionally has no camera, JPEG, or GStreamer dependency.
 add_library(mine_teleop_runtime
-  cpp/src/core.cpp
+  cpp/src/protocol_types.cpp
+  cpp/src/safety_state_machine.cpp
+  cpp/src/vehicle_config.cpp
+  cpp/src/vehicle_adapter.cpp
+  cpp/src/vehicle_control_service.cpp
   cpp/src/control_recovery.cpp
   cpp/src/http.cpp
+  cpp/src/http_server.cpp
+  cpp/src/mobile_approval.cpp
+  cpp/src/signaling_service.cpp
+  cpp/src/driver_console_runtime.cpp
   cpp/src/platform.cpp
-  "${MINE_TELEOP_GENERATED_SERVER_SOURCE}"
   cpp/src/websocket.cpp
   cpp/src/console_assets.cpp
   cpp/src/session_logs.cpp
@@ -241,6 +249,122 @@ if(MINE_TELEOP_BUILD_CONTROL_CLIENT)
     INSTALL_RPATH "$ORIGIN/../lib"
   )
   install(TARGETS mine-teleop-control RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+
+  add_library(mine_teleop_desktop_host
+    cpp/apps/desktop_client/desktop_client_host.cpp
+  )
+  target_include_directories(mine_teleop_desktop_host
+    PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/cpp/apps/desktop_client
+  )
+  target_link_libraries(mine_teleop_desktop_host PUBLIC mine_teleop_runtime PRIVATE mine_teleop_bench)
+  if(MINE_TELEOP_DESKTOP_NATIVE_RECEIVER AND (APPLE OR WIN32))
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+      pkg_check_modules(DESKTOP_GST QUIET IMPORTED_TARGET
+        gstreamer-1.0>=1.20 gstreamer-app-1.0>=1.20 gstreamer-sdp-1.0>=1.20
+        gstreamer-webrtc-1.0>=1.20 gstreamer-rtp-1.0>=1.20 gstreamer-video-1.0>=1.20 nice>=0.1.18)
+      if(APPLE)
+        pkg_check_modules(DESKTOP_GL QUIET IMPORTED_TARGET gstreamer-gl-1.0>=1.22)
+      else()
+        pkg_check_modules(DESKTOP_GL QUIET IMPORTED_TARGET gstreamer-gl-1.0>=1.20)
+      endif()
+    endif()
+    set(MINE_TELEOP_DESKTOP_GST_USABLE FALSE)
+    if(DESKTOP_GST_FOUND AND DESKTOP_GL_FOUND)
+      if(NOT APPLE OR NOT DESKTOP_GST_gstreamer-1.0_VERSION VERSION_LESS 1.22)
+        set(MINE_TELEOP_DESKTOP_GST_USABLE TRUE)
+      endif()
+    endif()
+    if(MINE_TELEOP_DESKTOP_GST_USABLE)
+      target_compile_definitions(mine_teleop_desktop_host PUBLIC MINE_TELEOP_DESKTOP_HAS_NATIVE_RECEIVER=1)
+      target_link_libraries(mine_teleop_desktop_host PRIVATE PkgConfig::DESKTOP_GST PkgConfig::DESKTOP_GL)
+      message(STATUS "mine-teleop-desktop: native GStreamer receiver + DataChannel enabled (${DESKTOP_GST_gstreamer-1.0_VERSION})")
+    elseif(MINE_TELEOP_REQUIRE_DESKTOP_NATIVE_RECEIVER)
+      message(FATAL_ERROR "MINE_TELEOP_REQUIRE_DESKTOP_NATIVE_RECEIVER is ON, but GStreamer/GL/libnice pkg-config packages were not found")
+    else()
+      message(STATUS "mine-teleop-desktop: GStreamer packages not found in PKG_CONFIG_PATH; building fallback WebRtcElement backend")
+    endif()
+  endif()
+  if(MSVC)
+    target_compile_options(mine_teleop_desktop_host PRIVATE /utf-8)
+  endif()
+  mine_teleop_enable_warnings(mine_teleop_desktop_host)
+
+  if(APPLE)
+    enable_language(OBJCXX)
+    add_executable(mine-teleop-desktop cpp/apps/desktop_client/desktop_client_macos.mm)
+    set_source_files_properties(
+      cpp/apps/desktop_client/desktop_client_macos.mm
+      PROPERTIES COMPILE_OPTIONS "-fobjc-arc"
+    )
+    target_link_libraries(mine-teleop-desktop
+      PRIVATE
+        mine_teleop_desktop_host
+        "-framework Cocoa"
+        "-framework WebKit"
+        "-framework QuartzCore"
+    )
+    mine_teleop_enable_warnings(mine-teleop-desktop)
+    install(TARGETS mine-teleop-desktop RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+  elseif(WIN32)
+    set(MINE_TELEOP_WEBVIEW2_VERSION "1.0.2903.40")
+    set(MINE_TELEOP_WEBVIEW2_DIR "${CMAKE_BINARY_DIR}/_deps/webview2-${MINE_TELEOP_WEBVIEW2_VERSION}")
+    set(MINE_TELEOP_WEBVIEW2_NUPKG "${CMAKE_BINARY_DIR}/_deps/Microsoft.Web.WebView2.${MINE_TELEOP_WEBVIEW2_VERSION}.nupkg")
+    if(NOT EXISTS "${MINE_TELEOP_WEBVIEW2_DIR}/build/native/include/WebView2.h")
+      file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/_deps")
+      file(DOWNLOAD
+        "https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/${MINE_TELEOP_WEBVIEW2_VERSION}"
+        "${MINE_TELEOP_WEBVIEW2_NUPKG}"
+        EXPECTED_HASH SHA256=ef128016dd1e51c59178c827ed5b8aa3322c57afa8675d930f8109505542ad74
+        TLS_VERIFY ON
+      )
+      file(ARCHIVE_EXTRACT
+        INPUT "${MINE_TELEOP_WEBVIEW2_NUPKG}"
+        DESTINATION "${MINE_TELEOP_WEBVIEW2_DIR}"
+      )
+    endif()
+    if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+      set(MINE_TELEOP_WEBVIEW2_ARCH "x64")
+    else()
+      set(MINE_TELEOP_WEBVIEW2_ARCH "x86")
+    endif()
+    add_executable(
+      mine-teleop-desktop
+      WIN32
+      cpp/apps/desktop_client/desktop_client_win32.cpp
+      packaging/desktop/mine_teleop_desktop.rc
+    )
+    target_include_directories(mine-teleop-desktop
+      PRIVATE
+        "${MINE_TELEOP_WEBVIEW2_DIR}/build/native/include"
+    )
+    target_link_libraries(mine-teleop-desktop
+      PRIVATE
+        mine_teleop_desktop_host
+        "${MINE_TELEOP_WEBVIEW2_DIR}/build/native/${MINE_TELEOP_WEBVIEW2_ARCH}/WebView2Loader.dll.lib"
+        ole32
+        dwmapi
+        user32
+        gdi32
+        shell32
+    )
+    add_custom_command(
+      TARGET mine-teleop-desktop POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${MINE_TELEOP_WEBVIEW2_DIR}/build/native/${MINE_TELEOP_WEBVIEW2_ARCH}/WebView2Loader.dll"
+        "$<TARGET_FILE_DIR:mine-teleop-desktop>/WebView2Loader.dll"
+    )
+    if(MSVC)
+      target_compile_options(mine-teleop-desktop PRIVATE /utf-8)
+    endif()
+    mine_teleop_enable_warnings(mine-teleop-desktop)
+    mine_teleop_copy_msvc_runtime(mine-teleop-desktop)
+    install(TARGETS mine-teleop-desktop RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+    install(
+      FILES "${MINE_TELEOP_WEBVIEW2_DIR}/build/native/${MINE_TELEOP_WEBVIEW2_ARCH}/WebView2Loader.dll"
+      DESTINATION ${CMAKE_INSTALL_BINDIR}
+    )
+  endif()
 endif()
 
 # The receive-only bench also builds on macOS, without Linux camera sources.
@@ -315,13 +439,6 @@ if(MINE_TELEOP_BUILD_BENCH_PROBES AND (NOT WIN32 OR MINE_TELEOP_BUILD_WINDOWS_NA
   endif()
 endif()
 
-if(UNIX)
-  add_library(mine_teleop_recording_transport cpp/src/recording.cpp)
-  target_include_directories(mine_teleop_recording_transport PUBLIC cpp/include)
-  target_link_libraries(mine_teleop_recording_transport PUBLIC nlohmann_json::nlohmann_json Threads::Threads)
-  mine_teleop_enable_warnings(mine_teleop_recording_transport)
-endif()
-
 if(MINE_TELEOP_BUILD_VEHICLE_RUNTIME)
   if(WIN32)
     message(FATAL_ERROR "The vehicle media runtime is Linux-only; configure with -DMINE_TELEOP_BUILD_VEHICLE_RUNTIME=OFF")
@@ -339,13 +456,13 @@ if(MINE_TELEOP_BUILD_VEHICLE_RUNTIME)
 
   add_library(mine_teleop_vehicle_runtime
     cpp/src/media.cpp
-    cpp/src/recording_gstreamer.cpp
-    cpp/src/recording_worker.cpp
-    cpp/src/upload.cpp
     cpp/src/video.cpp
-    cpp/src/webrtc_media.cpp
+    cpp/src/vehicle_signaling_client.cpp
+    cpp/src/vehicle_control_link.cpp
+    cpp/src/vehicle_control_recovery.cpp
+    cpp/src/vehicle_gst_pipeline.cpp
   )
-  # webrtc_media.cpp is part of this library. Release bundles build with the option OFF.
+  # Vehicle media runtime units are part of this library. Release bundles build with the option OFF.
   target_compile_definitions(mine_teleop_vehicle_runtime PRIVATE
     MINE_TELEOP_BENCH_EXPERIMENTS=$<IF:$<BOOL:${MINE_TELEOP_ENABLE_BENCH_EXPERIMENTS}>,1,0>)
   target_include_directories(mine_teleop_vehicle_runtime
@@ -356,7 +473,6 @@ if(MINE_TELEOP_BUILD_VEHICLE_RUNTIME)
   target_link_libraries(mine_teleop_vehicle_runtime
     PUBLIC
       mine_teleop_runtime
-      mine_teleop_recording_transport
       JPEG::JPEG
       PkgConfig::GSTREAMER
   )
@@ -371,11 +487,6 @@ if(MINE_TELEOP_BUILD_VEHICLE_RUNTIME)
     target_link_libraries(mine-teleop-video-loss-recovery-probe PRIVATE mine_teleop_vehicle_runtime PkgConfig::GSTREAMER_RTP)
     mine_teleop_enable_warnings(mine-teleop-video-loss-recovery-probe)
   endif()
-
-  add_executable(mine-teleop-recorder cpp/apps/mine_teleop_recorder.cpp)
-  target_link_libraries(mine-teleop-recorder PRIVATE mine_teleop_vehicle_runtime)
-  mine_teleop_enable_warnings(mine-teleop-recorder)
-  set_target_properties(mine-teleop-recorder PROPERTIES BUILD_RPATH "$ORIGIN/../lib" INSTALL_RPATH "$ORIGIN/../lib")
 
   add_executable(mine-teleop cpp/apps/mine_teleop.cpp)
   target_link_libraries(mine-teleop PRIVATE mine_teleop_vehicle_runtime)
@@ -434,7 +545,7 @@ if(MINE_TELEOP_BUILD_VEHICLE_RUNTIME)
     endif()
   endif()
 
-  install(TARGETS mine-teleop mine-teleop-recorder mine-teleop-run mine_teleop_vehicle_runtime mine_teleop_recording_transport
+  install(TARGETS mine-teleop mine-teleop-run mine_teleop_vehicle_runtime
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
@@ -597,8 +708,15 @@ if(MINE_TELEOP_BUILD_TESTS OR MINE_TELEOP_BUILD_PORTABLE_CONTROL_TESTS)
     set(MINE_TELEOP_RECOVERY_ENFORCER "${CMAKE_CURRENT_BINARY_DIR}/recovery_enforcer.inc")
     add_custom_command(OUTPUT "${MINE_TELEOP_RECOVERY_ENFORCER}"
       COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/cpp/tests/extract_recovery_enforcer.py"
-        --source "${CMAKE_CURRENT_SOURCE_DIR}/cpp/src/webrtc_media.cpp" --output "${MINE_TELEOP_RECOVERY_ENFORCER}"
-      DEPENDS cpp/tests/extract_recovery_enforcer.py cpp/src/webrtc_media.cpp VERBATIM)
+        --source
+          "${CMAKE_CURRENT_SOURCE_DIR}/cpp/src/vehicle_signaling_client.cpp"
+          "${CMAKE_CURRENT_SOURCE_DIR}/cpp/src/vehicle_control_recovery.cpp"
+        --output "${MINE_TELEOP_RECOVERY_ENFORCER}"
+      DEPENDS
+        cpp/tests/extract_recovery_enforcer.py
+        cpp/src/vehicle_signaling_client.cpp
+        cpp/src/vehicle_control_recovery.cpp
+      VERBATIM)
     add_executable(mine-teleop-recovery-enforcer-tests cpp/tests/recovery_enforcer_tests.cpp "${MINE_TELEOP_RECOVERY_ENFORCER}")
     target_include_directories(mine-teleop-recovery-enforcer-tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
     target_link_libraries(mine-teleop-recovery-enforcer-tests PRIVATE mine_teleop_runtime mine_teleop_vcu)
@@ -609,8 +727,17 @@ if(MINE_TELEOP_BUILD_TESTS OR MINE_TELEOP_BUILD_PORTABLE_CONTROL_TESTS)
     set(MINE_TELEOP_AUTHORITY_CACHE "${CMAKE_CURRENT_BINARY_DIR}/authority_lease_cache.inc")
     add_custom_command(OUTPUT "${MINE_TELEOP_AUTHORITY_WORKER}" "${MINE_TELEOP_AUTHORITY_CACHE}"
       COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/cpp/tests/extract_authority_worker_methods.py"
-        --source "${CMAKE_CURRENT_SOURCE_DIR}/cpp/src/webrtc_media.cpp" --output "${MINE_TELEOP_AUTHORITY_WORKER}" --lease-cache-output "${MINE_TELEOP_AUTHORITY_CACHE}"
-      DEPENDS cpp/tests/extract_authority_worker_methods.py cpp/src/webrtc_media.cpp VERBATIM)
+        --source
+          "${CMAKE_CURRENT_SOURCE_DIR}/cpp/src/vehicle_signaling_client.cpp"
+          "${CMAKE_CURRENT_SOURCE_DIR}/cpp/src/vehicle_control_link.cpp"
+          "${CMAKE_CURRENT_SOURCE_DIR}/cpp/src/vehicle_control_recovery.cpp"
+        --output "${MINE_TELEOP_AUTHORITY_WORKER}" --lease-cache-output "${MINE_TELEOP_AUTHORITY_CACHE}"
+      DEPENDS
+        cpp/tests/extract_authority_worker_methods.py
+        cpp/src/vehicle_signaling_client.cpp
+        cpp/src/vehicle_control_link.cpp
+        cpp/src/vehicle_control_recovery.cpp
+      VERBATIM)
     add_executable(mine-teleop-authority-worker-tests cpp/tests/authority_worker_tests.cpp "${MINE_TELEOP_AUTHORITY_WORKER}" "${MINE_TELEOP_AUTHORITY_CACHE}")
     target_include_directories(mine-teleop-authority-worker-tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
     target_link_libraries(mine-teleop-authority-worker-tests PRIVATE mine_teleop_runtime mine_teleop_vcu)
@@ -622,8 +749,8 @@ if(MINE_TELEOP_BUILD_TESTS OR MINE_TELEOP_BUILD_PORTABLE_CONTROL_TESTS)
     set(MINE_TELEOP_AUTHORITY_ENTRY "${CMAKE_CURRENT_BINARY_DIR}/vehicle_authority_entry.inc")
     add_custom_command(OUTPUT "${MINE_TELEOP_AUTHORITY_ENTRY}"
       COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/cpp/tests/extract_vehicle_authority_entry.py"
-        --source "${CMAKE_CURRENT_SOURCE_DIR}/cpp/src/webrtc_media.cpp" --output "${MINE_TELEOP_AUTHORITY_ENTRY}"
-      DEPENDS cpp/tests/extract_vehicle_authority_entry.py cpp/src/webrtc_media.cpp VERBATIM)
+        --source "${CMAKE_CURRENT_SOURCE_DIR}/cpp/src/vehicle_control_link.cpp" --output "${MINE_TELEOP_AUTHORITY_ENTRY}"
+      DEPENDS cpp/tests/extract_vehicle_authority_entry.py cpp/src/vehicle_control_link.cpp VERBATIM)
     add_executable(mine-teleop-vehicle-authority-entry-tests cpp/tests/vehicle_authority_entry_tests.cpp "${MINE_TELEOP_AUTHORITY_ENTRY}")
     target_include_directories(mine-teleop-vehicle-authority-entry-tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
     target_link_libraries(mine-teleop-vehicle-authority-entry-tests PRIVATE mine_teleop_runtime mine_teleop_vcu)
@@ -635,9 +762,16 @@ if(MINE_TELEOP_BUILD_TESTS OR MINE_TELEOP_BUILD_PORTABLE_CONTROL_TESTS)
     set(MINE_TELEOP_EARLY_RESULT "${CMAKE_CURRENT_BINARY_DIR}/control_early_result.inc")
     add_custom_command(OUTPUT "${MINE_TELEOP_FEEDBACK_METHOD}" "${MINE_TELEOP_STARTUP_METHOD}" "${MINE_TELEOP_EARLY_RESULT}"
       COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/cpp/tests/extract_feedback_vehicle_method.py"
-        --source "${CMAKE_CURRENT_SOURCE_DIR}/cpp/src/webrtc_media.cpp" --output "${MINE_TELEOP_FEEDBACK_METHOD}" --startup-output "${MINE_TELEOP_STARTUP_METHOD}"
+        --source
+          "${CMAKE_CURRENT_SOURCE_DIR}/cpp/src/vehicle_control_link.cpp"
+          "${CMAKE_CURRENT_SOURCE_DIR}/cpp/src/vehicle_control_recovery.cpp"
+        --output "${MINE_TELEOP_FEEDBACK_METHOD}" --startup-output "${MINE_TELEOP_STARTUP_METHOD}"
         --result-output "${MINE_TELEOP_EARLY_RESULT}"
-      DEPENDS cpp/tests/extract_feedback_vehicle_method.py cpp/src/webrtc_media.cpp VERBATIM)
+      DEPENDS
+        cpp/tests/extract_feedback_vehicle_method.py
+        cpp/src/vehicle_control_link.cpp
+        cpp/src/vehicle_control_recovery.cpp
+      VERBATIM)
     add_executable(mine-teleop-feedback-vehicle-method-tests cpp/tests/feedback_vehicle_method_tests.cpp "${MINE_TELEOP_FEEDBACK_METHOD}" "${MINE_TELEOP_STARTUP_METHOD}" "${MINE_TELEOP_EARLY_RESULT}")
     target_include_directories(mine-teleop-feedback-vehicle-method-tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
     target_link_libraries(mine-teleop-feedback-vehicle-method-tests PRIVATE mine_teleop_runtime mine_teleop_vcu)
@@ -708,11 +842,6 @@ if(MINE_TELEOP_BUILD_TESTS OR MINE_TELEOP_BUILD_PORTABLE_CONTROL_TESTS)
     target_link_libraries(mine-teleop-bench-containment-tests PRIVATE nlohmann_json::nlohmann_json)
     mine_teleop_enable_warnings(mine-teleop-bench-containment-tests)
     add_test(NAME mine-teleop-bench-containment-tests COMMAND mine-teleop-bench-containment-tests)
-    add_executable(mine-teleop-recording-transport-tests cpp/tests/recording_transport_tests.cpp)
-    target_link_libraries(mine-teleop-recording-transport-tests PRIVATE mine_teleop_recording_transport)
-    mine_teleop_enable_warnings(mine-teleop-recording-transport-tests)
-    add_test(NAME mine-teleop-recording-transport-tests COMMAND mine-teleop-recording-transport-tests)
-    set_tests_properties(mine-teleop-recording-transport-tests PROPERTIES TIMEOUT 45)
   endif()
   foreach(suite IN ITEMS clock-fault native-control-ack control-recovery)
     string(REPLACE "-" "_" source_name "${suite}")
@@ -735,7 +864,9 @@ if(MINE_TELEOP_BUILD_TESTS)
     find_package(Python3 COMPONENTS Interpreter REQUIRED)
     add_test(NAME mine-teleop-codec-roundtrip-test
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test/codec_roundtrip_probe.py
-        --probe $<TARGET_FILE:mine-teleop-codec-roundtrip-probe>)
+        --probe $<TARGET_FILE:mine-teleop-codec-roundtrip-probe>
+        --decoders avdec_h264,nvv4l2decoder,vtdec_hw
+        --width 160 --height 128)
     set_tests_properties(mine-teleop-codec-roundtrip-test PROPERTIES TIMEOUT 15)
   endif()
   add_executable(mine-teleop-console-assets-tests cpp/tests/console_assets_tests.cpp)
@@ -750,6 +881,8 @@ if(MINE_TELEOP_BUILD_TESTS)
       COMMAND ${MINE_TELEOP_NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/cpp/tests/session_logs.test.cjs)
     add_test(NAME mine-teleop-scene-state-tests
       COMMAND ${MINE_TELEOP_NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/cpp/tests/scene_state.test.mjs)
+    add_test(NAME mine-teleop-console-layout-tests
+      COMMAND ${MINE_TELEOP_NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/cpp/tests/console_layout.test.cjs)
     add_test(
       NAME mine-teleop-control-logic-js-tests
       COMMAND ${MINE_TELEOP_NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/cpp/tests/control_logic.test.cjs
@@ -760,6 +893,22 @@ if(MINE_TELEOP_BUILD_TESTS)
       COMMAND ${MINE_TELEOP_NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/cpp/tests/control_transport_worker.test.cjs)
     add_test(NAME mine-teleop-ice-page-tests
       COMMAND ${MINE_TELEOP_NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/cpp/tests/ice_page.test.cjs)
+  endif()
+  if(MINE_TELEOP_BUILD_CONTROL_CLIENT)
+    add_executable(mine-teleop-desktop-host-tests cpp/tests/desktop_client_host_tests.cpp)
+    target_link_libraries(mine-teleop-desktop-host-tests PRIVATE mine_teleop_desktop_host)
+    mine_teleop_enable_warnings(mine-teleop-desktop-host-tests)
+    add_test(NAME mine-teleop-desktop-host-tests COMMAND mine-teleop-desktop-host-tests)
+    set_tests_properties(mine-teleop-desktop-host-tests
+      PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 20)
+    if(APPLE)
+      add_test(
+        NAME mine-teleop-desktop-smoke-tests
+        COMMAND mine-teleop-desktop --smoke-test --video-backend=native
+      )
+      set_tests_properties(mine-teleop-desktop-smoke-tests
+        PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 20)
+    endif()
   endif()
   if(MINE_TELEOP_BUILD_CONTROL_CLIENT AND MINE_TELEOP_BUILD_SIGNALING_SERVER)
     add_executable(mine-teleop-ice-signaling-tests cpp/tests/ice_signaling_tests.cpp)
@@ -865,17 +1014,6 @@ if(MINE_TELEOP_BUILD_TESTS)
     add_test(NAME mine-teleop-control-console-entry-tests
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/cpp/tests/control_console_entry.test.py $<TARGET_FILE:mine-teleop>)
     set_tests_properties(mine-teleop-control-console-entry-tests PROPERTIES TIMEOUT 30)
-    add_executable(mine-teleop-recording-upload-tests cpp/tests/recording_upload_tests.cpp)
-    target_link_libraries(mine-teleop-recording-upload-tests PRIVATE mine_teleop_vehicle_runtime)
-    mine_teleop_enable_warnings(mine-teleop-recording-upload-tests)
-    add_test(NAME mine-teleop-recording-upload-tests COMMAND mine-teleop-recording-upload-tests)
-    add_executable(mine-teleop-recording-gstreamer-tests cpp/tests/recording_gstreamer_tests.cpp)
-    target_link_libraries(mine-teleop-recording-gstreamer-tests PRIVATE mine_teleop_vehicle_runtime)
-    mine_teleop_enable_warnings(mine-teleop-recording-gstreamer-tests)
-    add_test(NAME mine-teleop-recording-gstreamer-tests COMMAND mine-teleop-recording-gstreamer-tests)
-    set_tests_properties(mine-teleop-recording-gstreamer-tests PROPERTIES TIMEOUT 120)
-    add_test(NAME mine-teleop-recorder-help COMMAND mine-teleop-recorder --help)
-    set_tests_properties(mine-teleop-recorder-help PROPERTIES PASS_REGULAR_EXPRESSION "mine-teleop-recorder")
     add_executable(mine-teleop-media-freshness-gstreamer-tests cpp/tests/media_freshness_gstreamer_tests.cpp)
     target_link_libraries(mine-teleop-media-freshness-gstreamer-tests PRIVATE mine_teleop_vehicle_runtime)
     target_link_libraries(mine-teleop-media-freshness-gstreamer-tests PRIVATE mine_teleop_bench)
@@ -929,11 +1067,8 @@ if(MINE_TELEOP_BUILD_TESTS)
     enable_language(C)
 
     function(mine_teleop_add_chassis_abi_fixture
-        target version wrong_v4_size has_apply_v2 has_runtime_control_v1
-        has_runtime_control_v2_size_query has_runtime_control_v2
-        wrong_runtime_control_v1_size
-        wrong_runtime_control_v2_size has_stop_context_v1_size_query
-        wrong_stop_context_v1_size has_set_stop_context_v1)
+        target version wrong_v4_size wrong_runtime_v3_size
+        wrong_stop_context_v1_size has_apply_v3)
       add_library(${target} SHARED
         cpp/tests/fixtures/chassis-bridge-abi/chassis_bridge_abi_fixture.c
       )
@@ -944,15 +1079,9 @@ if(MINE_TELEOP_BUILD_TESTS)
         PRIVATE
           MINE_TELEOP_TEST_CHASSIS_ABI_VERSION=${version}
           MINE_TELEOP_TEST_CHASSIS_WRONG_V4_SIZE=${wrong_v4_size}
-          MINE_TELEOP_TEST_CHASSIS_HAS_APPLY_V2=${has_apply_v2}
-          MINE_TELEOP_TEST_CHASSIS_HAS_RUNTIME_CONTROL_V1=${has_runtime_control_v1}
-          MINE_TELEOP_TEST_CHASSIS_HAS_RUNTIME_CONTROL_V2_SIZE_QUERY=${has_runtime_control_v2_size_query}
-          MINE_TELEOP_TEST_CHASSIS_HAS_RUNTIME_CONTROL_V2=${has_runtime_control_v2}
-          MINE_TELEOP_TEST_CHASSIS_WRONG_RUNTIME_CONTROL_V1_SIZE=${wrong_runtime_control_v1_size}
-          MINE_TELEOP_TEST_CHASSIS_WRONG_RUNTIME_CONTROL_V2_SIZE=${wrong_runtime_control_v2_size}
-          MINE_TELEOP_TEST_CHASSIS_HAS_STOP_CONTEXT_V1_SIZE_QUERY=${has_stop_context_v1_size_query}
+          MINE_TELEOP_TEST_CHASSIS_WRONG_RUNTIME_CONTROL_V3_SIZE=${wrong_runtime_v3_size}
           MINE_TELEOP_TEST_CHASSIS_WRONG_STOP_CONTEXT_V1_SIZE=${wrong_stop_context_v1_size}
-          MINE_TELEOP_TEST_CHASSIS_HAS_SET_STOP_CONTEXT_V1=${has_set_stop_context_v1}
+          MINE_TELEOP_TEST_CHASSIS_HAS_APPLY_V3=${has_apply_v3}
       )
       set_target_properties(${target} PROPERTIES
         C_STANDARD 11
@@ -961,42 +1090,11 @@ if(MINE_TELEOP_BUILD_TESTS)
       )
     endfunction()
 
-    mine_teleop_add_chassis_abi_fixture(
-      mine-teleop-chassis-abi-v5-complete-fixture
-      5U 0 1 1 1 1 0 0 1 0 1)
-    mine_teleop_add_chassis_abi_fixture(
-      mine-teleop-chassis-abi-v6-complete-fixture
-      6U 0 1 1 1 1 0 0 1 0 1)
-    mine_teleop_add_chassis_abi_fixture(
-      mine-teleop-chassis-abi-v6-wrong-size-fixture
-      6U 1 1 1 1 1 0 0 1 0 1)
-    mine_teleop_add_chassis_abi_fixture(
-      mine-teleop-chassis-abi-v6-missing-apply-v2-fixture
-      6U 0 0 1 1 1 0 0 1 0 1)
-    mine_teleop_add_chassis_abi_fixture(
-      mine-teleop-chassis-abi-v6-missing-runtime-control-v1-fixture
-      6U 0 1 0 1 1 0 0 1 0 1)
-    mine_teleop_add_chassis_abi_fixture(
-      mine-teleop-chassis-abi-v6-missing-runtime-control-v2-size-fixture
-      6U 0 1 1 0 1 0 0 1 0 1)
-    mine_teleop_add_chassis_abi_fixture(
-      mine-teleop-chassis-abi-v6-missing-runtime-control-v2-fixture
-      6U 0 1 1 1 0 0 0 1 0 1)
-    mine_teleop_add_chassis_abi_fixture(
-      mine-teleop-chassis-abi-v6-wrong-runtime-v1-size-fixture
-      6U 0 1 1 1 1 1 0 1 0 1)
-    mine_teleop_add_chassis_abi_fixture(
-      mine-teleop-chassis-abi-v6-wrong-runtime-v2-size-fixture
-      6U 0 1 1 1 1 0 1 1 0 1)
-    mine_teleop_add_chassis_abi_fixture(
-      mine-teleop-chassis-abi-v6-missing-stop-context-size-fixture
-      6U 0 1 1 1 1 0 0 0 0 1)
-    mine_teleop_add_chassis_abi_fixture(
-      mine-teleop-chassis-abi-v6-wrong-stop-context-size-fixture
-      6U 0 1 1 1 1 0 0 1 1 1)
-    mine_teleop_add_chassis_abi_fixture(
-      mine-teleop-chassis-abi-v6-missing-set-stop-context-fixture
-      6U 0 1 1 1 1 0 0 1 0 0)
+    mine_teleop_add_chassis_abi_fixture(mine-teleop-chassis-abi-v5-fixture 5U 0 0 0 1)
+    mine_teleop_add_chassis_abi_fixture(mine-teleop-chassis-abi-v6-complete-fixture 6U 0 0 0 1)
+    mine_teleop_add_chassis_abi_fixture(mine-teleop-chassis-abi-v6-wrong-open-size-fixture 6U 1 0 0 1)
+    mine_teleop_add_chassis_abi_fixture(mine-teleop-chassis-abi-v6-wrong-runtime-v3-size-fixture 6U 0 1 0 1)
+    mine_teleop_add_chassis_abi_fixture(mine-teleop-chassis-abi-v6-missing-apply-v3-fixture 6U 0 0 0 0)
 
     add_executable(mine-teleop-chassis-bridge-abi-loader-tests
       cpp/tests/chassis_bridge_abi_loader_tests.cpp
@@ -1008,35 +1106,21 @@ if(MINE_TELEOP_BUILD_TESTS)
       PRIVATE mine_teleop_runtime
     )
     add_dependencies(mine-teleop-chassis-bridge-abi-loader-tests
-      mine-teleop-chassis-abi-v5-complete-fixture
+      mine-teleop-chassis-abi-v5-fixture
       mine-teleop-chassis-abi-v6-complete-fixture
-      mine-teleop-chassis-abi-v6-wrong-size-fixture
-      mine-teleop-chassis-abi-v6-missing-apply-v2-fixture
-      mine-teleop-chassis-abi-v6-missing-runtime-control-v1-fixture
-      mine-teleop-chassis-abi-v6-missing-runtime-control-v2-size-fixture
-      mine-teleop-chassis-abi-v6-missing-runtime-control-v2-fixture
-      mine-teleop-chassis-abi-v6-wrong-runtime-v1-size-fixture
-      mine-teleop-chassis-abi-v6-wrong-runtime-v2-size-fixture
-      mine-teleop-chassis-abi-v6-missing-stop-context-size-fixture
-      mine-teleop-chassis-abi-v6-wrong-stop-context-size-fixture
-      mine-teleop-chassis-abi-v6-missing-set-stop-context-fixture
+      mine-teleop-chassis-abi-v6-wrong-open-size-fixture
+      mine-teleop-chassis-abi-v6-wrong-runtime-v3-size-fixture
+      mine-teleop-chassis-abi-v6-missing-apply-v3-fixture
     )
     mine_teleop_enable_warnings(mine-teleop-chassis-bridge-abi-loader-tests)
     add_test(
       NAME mine-teleop-chassis-bridge-abi-loader-tests
       COMMAND mine-teleop-chassis-bridge-abi-loader-tests
-        $<TARGET_FILE:mine-teleop-chassis-abi-v5-complete-fixture>
+        $<TARGET_FILE:mine-teleop-chassis-abi-v5-fixture>
         $<TARGET_FILE:mine-teleop-chassis-abi-v6-complete-fixture>
-        $<TARGET_FILE:mine-teleop-chassis-abi-v6-wrong-size-fixture>
-        $<TARGET_FILE:mine-teleop-chassis-abi-v6-missing-apply-v2-fixture>
-        $<TARGET_FILE:mine-teleop-chassis-abi-v6-missing-runtime-control-v1-fixture>
-        $<TARGET_FILE:mine-teleop-chassis-abi-v6-missing-runtime-control-v2-size-fixture>
-        $<TARGET_FILE:mine-teleop-chassis-abi-v6-missing-runtime-control-v2-fixture>
-        $<TARGET_FILE:mine-teleop-chassis-abi-v6-wrong-runtime-v1-size-fixture>
-        $<TARGET_FILE:mine-teleop-chassis-abi-v6-wrong-runtime-v2-size-fixture>
-        $<TARGET_FILE:mine-teleop-chassis-abi-v6-missing-stop-context-size-fixture>
-        $<TARGET_FILE:mine-teleop-chassis-abi-v6-wrong-stop-context-size-fixture>
-        $<TARGET_FILE:mine-teleop-chassis-abi-v6-missing-set-stop-context-fixture>
+        $<TARGET_FILE:mine-teleop-chassis-abi-v6-wrong-open-size-fixture>
+        $<TARGET_FILE:mine-teleop-chassis-abi-v6-wrong-runtime-v3-size-fixture>
+        $<TARGET_FILE:mine-teleop-chassis-abi-v6-missing-apply-v3-fixture>
     )
 
     # The production bridge links against the field-only ChassisControl
@@ -1045,6 +1129,7 @@ if(MINE_TELEOP_BUILD_TESTS)
     # in ordinary Docker CI without pretending to validate the vendor library.
     add_library(mine-teleop-chassis-bridge-compile-test OBJECT
       deployments/chassis-control-bridge/chassis_control_bridge.cpp
+      deployments/chassis-control-bridge/chassis_bridge_io.cpp
     )
     target_include_directories(mine-teleop-chassis-bridge-compile-test
       PRIVATE
@@ -1080,6 +1165,7 @@ if(MINE_TELEOP_BUILD_TESTS)
       NAME mine-teleop-chassis-bridge-diagnostics-smoke
       COMMAND mine-teleop-chassis-bridge-diagnostics-smoke
     )
+    set_tests_properties(mine-teleop-chassis-bridge-diagnostics-smoke PROPERTIES RUN_SERIAL TRUE)
   endif()
 
   if(UNIX)

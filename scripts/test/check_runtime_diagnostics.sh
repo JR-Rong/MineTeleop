@@ -4,13 +4,21 @@ set -euo pipefail
 repository_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 media_source="$repository_root/cpp/src/media.cpp"
 media_header="$repository_root/cpp/include/mine_teleop/media.hpp"
-media_runtime="$repository_root/cpp/src/webrtc_media.cpp"
+media_signaling="$repository_root/cpp/src/vehicle_signaling_client.cpp"
+media_control_link="$repository_root/cpp/src/vehicle_control_link.cpp"
+media_control_recovery="$repository_root/cpp/src/vehicle_control_recovery.cpp"
+media_gst_pipeline="$repository_root/cpp/src/vehicle_gst_pipeline.cpp"
+media_runtime="$(mktemp)"
 vehicle_app="$repository_root/cpp/apps/mine_teleop.cpp"
 vehicle_launcher="$repository_root/cpp/apps/mine_teleop_launcher.cpp"
-vcu_bridge="$repository_root/deployments/chassis-control-bridge/chassis_control_bridge.cpp"
+vcu_bridge="$(mktemp)"
+trap 'rm -f "$media_runtime" "$vcu_bridge"' EXIT
+cat "$media_signaling" "$media_control_link" "$media_control_recovery" "$media_gst_pipeline" > "$media_runtime"
+cat "$repository_root/deployments/chassis-control-bridge/chassis_control_bridge.cpp" \
+    "$repository_root/deployments/chassis-control-bridge/chassis_bridge_io.cpp" > "$vcu_bridge"
 vcu_header="$repository_root/cpp/include/mine_teleop/vcu.hpp"
 vcu_source="$repository_root/cpp/src/vcu.cpp"
-control_core="$repository_root/cpp/src/core.cpp"
+control_core="$repository_root/cpp/src/vehicle_adapter.cpp"
 catalog="$repository_root/docs/24-vehicle-runtime-diagnostics.md"
 vehicle_deployer="$repository_root/scripts/deploy/deploy_vehicle_bundle.sh"
 
@@ -89,13 +97,13 @@ done
 # adapter is started only after the WebRTC DataChannel opens; adapter startup
 # and runtime failures disable control but must not become media-pipeline
 # errors that tear down the camera tracks.
-control_open_block="$(sed -n '/static void on_control_channel_open/,/static void on_control_channel_close/p' "$media_runtime")"
-control_message_block="$(sed -n '/  void handle_control_message(/,/  void send_vcu_handshake_status(/p' "$media_runtime")"
-control_start_block="$(sed -n '/  \[\[nodiscard\]\] bool start_control_service()/,/  void configure_control_data_channel()/p' "$media_runtime")"
-control_channel_block="$(sed -n '/  void configure_control_data_channel()/,/  void tick_control_service()/p' "$media_runtime")"
-control_tick_block="$(sed -n '/  void tick_control_service()/,/  \[\[nodiscard\]\] std::string current_pipeline_error/p' "$media_runtime")"
-pipeline_fault_block="$(sed -n '/  void stop_control_for_pipeline_fault(/,/  void set_pipeline_error(/p' "$media_runtime")"
-critical_camera_block="$(sed -n '/  void inhibit_control_for_recovery(/,/  \[\[nodiscard\]\] bool critical_cameras_ready()/p' "$media_runtime")"
+control_open_block="$(sed -n '/void VehicleMediaRuntime::Impl::on_control_channel_open/,/void VehicleMediaRuntime::Impl::on_control_channel_close/p' "$media_control_link")"
+control_message_block="$(sed -n '/void VehicleMediaRuntime::Impl::handle_control_message(/,/void VehicleMediaRuntime::Impl::send_vcu_handshake_status(/p' "$media_control_link")"
+control_start_block="$(sed -n '/bool VehicleMediaRuntime::Impl::start_control_service()/,/void VehicleMediaRuntime::Impl::configure_control_data_channel()/p' "$media_control_recovery")"
+control_channel_block="$(sed -n '/void VehicleMediaRuntime::Impl::configure_control_data_channel()/,/void VehicleMediaRuntime::Impl::tick_control_service()/p' "$media_control_recovery")"
+control_tick_block="$(sed -n '/void VehicleMediaRuntime::Impl::tick_control_service()/,/^}  \/\/ namespace mine_teleop/p' "$media_control_recovery")"
+pipeline_fault_block="$(sed -n '/void VehicleMediaRuntime::Impl::stop_control_for_pipeline_fault(/,/void VehicleMediaRuntime::Impl::set_pipeline_error(/p' "$media_control_recovery")"
+critical_camera_block="$(sed -n '/void VehicleMediaRuntime::Impl::inhibit_control_for_recovery(/,/bool VehicleMediaRuntime::Impl::critical_cameras_ready()/p' "$media_control_recovery")"
 
 for contract in \
   'control DataChannel open starts the VCU adapter|self->start_control_service()' \
@@ -130,8 +138,8 @@ done
 # A media readiness change after hard stop is not another driving stop or an
 # authority recovery. Keep transition-only evidence that distinguishes a
 # capture/encoder gap, driver readiness and an actual software brake call.
-recovery_transition_block="$(sed -n '/  void apply_control_recovery_phase(/,/  void pause_control_for_critical_camera(/p' "$media_runtime")"
-hard_transition_block="$(sed -n '/  void observe_control_hard_stop_locked(/,/  void tick_control_service()/p' "$media_runtime")"
+recovery_transition_block="$(sed -n '/void VehicleMediaRuntime::Impl::apply_control_recovery_phase(/,/void VehicleMediaRuntime::Impl::pause_control_for_critical_camera(/p' "$media_control_recovery")"
+hard_transition_block="$(sed -n '/void VehicleMediaRuntime::Impl::observe_control_hard_stop_locked(/,/void VehicleMediaRuntime::Impl::tick_control_service()/p' "$media_control_recovery")"
 for text in '"control_hard_stop_transition"' '"last_parsed_control_arrival_age_ms"' \
   '"last_evaluated_control_reason"' '"last_accepted_control_age_ms"' \
   '"watchdog_skipped_intervals_total"'; do
@@ -158,7 +166,7 @@ for text in \
   '"soft_brake_request_active"' \
   '"soft_brake_applied_this_transition"' \
   'after.safe_stop_count > before->safe_stop_count' \
-  'state == SafetyState::ControlActive || state == SafetyState::Degraded' \
+  'state == SafetyState::ControlActive || state == SafetyState::Hold' \
   'readiness_observed_control_not_active' \
   'if (record_transition) sample_readiness()'; do
   if ! grep -F --quiet "$text" <<<"$recovery_transition_block"; then

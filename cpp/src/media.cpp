@@ -628,6 +628,9 @@ void CameraFrameSource::start_v4l2() {
       }
     }
     auto type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+    v4l2_streamon_steady_at_ = std::chrono::steady_clock::now();
+    v4l2_clock_offset_us_ = 0;
+    v4l2_clock_offset_active_ = false;
     if (ioctl_retry(device_fd_, VIDIOC_STREAMON, &type) < 0) {
       throw std::runtime_error("VIDIOC_STREAMON failed for " + camera_.device + ": " + std::strerror(errno));
     }
@@ -659,6 +662,12 @@ void CameraFrameSource::stop_v4l2() {
   v4l2_set_timeperframe_numerator_ = 0;
   v4l2_set_timeperframe_denominator_ = 0;
   last_capture_used_device_timestamp_ = false;
+  v4l2_streamon_steady_at_ = {};
+  last_v4l2_poll_started_ = {};
+  last_v4l2_dqbuf_finished_ = {};
+  last_v4l2_queued_before_poll_ = false;
+  v4l2_clock_offset_us_ = 0;
+  v4l2_clock_offset_active_ = false;
   last_delivered_v4l2_sequence_.reset();
   last_dequeued_v4l2_sequence_.reset();
   last_dequeued_v4l2_sequence_gap_ = 0;
@@ -677,6 +686,10 @@ std::string CameraFrameSource::read_v4l2_uyvy() {
                                deadline - std::chrono::steady_clock::now())
                                .count();
     if (remaining <= 0) throw std::runtime_error("timed out waiting for V4L2 frame: " + camera_.id);
+    pollfd ready_probe{device_fd_, POLLIN | POLLERR, 0};
+    last_v4l2_queued_before_poll_ =
+        ::poll(&ready_probe, 1, 0) > 0 && (ready_probe.revents & POLLIN) != 0;
+    last_v4l2_poll_started_ = std::chrono::steady_clock::now();
     pollfd descriptor{device_fd_, POLLIN | POLLERR, 0};
     int polled = 0;
     do {
@@ -693,6 +706,7 @@ std::string CameraFrameSource::read_v4l2_uyvy() {
       if (errno == EAGAIN) { ++v4l2_dequeue_eagain_count_; continue; }
       throw std::runtime_error("VIDIOC_DQBUF failed for " + camera_.device + ": " + std::strerror(errno));
     }
+    last_v4l2_dqbuf_finished_ = std::chrono::steady_clock::now();
     if (buffer.index >= mapped_buffers_.size()) {
       throw std::runtime_error("V4L2 returned an invalid capture buffer for " + camera_.device);
     }
@@ -756,6 +770,10 @@ std::string CameraFrameSource::read_v4l2_jpeg() {
                                deadline - std::chrono::steady_clock::now())
                                .count();
     if (remaining <= 0) throw std::runtime_error("timed out waiting for V4L2 frame: " + camera_.id);
+    pollfd ready_probe{device_fd_, POLLIN | POLLERR, 0};
+    last_v4l2_queued_before_poll_ =
+        ::poll(&ready_probe, 1, 0) > 0 && (ready_probe.revents & POLLIN) != 0;
+    last_v4l2_poll_started_ = std::chrono::steady_clock::now();
     pollfd descriptor{device_fd_, POLLIN | POLLERR, 0};
     int polled = 0;
     do {
@@ -771,6 +789,7 @@ std::string CameraFrameSource::read_v4l2_jpeg() {
       if (errno == EAGAIN) { ++v4l2_dequeue_eagain_count_; continue; }
       throw std::runtime_error("VIDIOC_DQBUF failed for " + camera_.device + ": " + std::strerror(errno));
     }
+    last_v4l2_dqbuf_finished_ = std::chrono::steady_clock::now();
     if (buffer.index >= mapped_buffers_.size() || buffer.bytesused > mapped_buffers_[buffer.index].length) {
       throw std::runtime_error("V4L2 returned an invalid capture buffer for " + camera_.device);
     }
@@ -844,9 +863,23 @@ EncodedFrame CameraFrameSource::next(std::uint64_t sequence) {
   const auto read_finished = std::chrono::steady_clock::now();
   last_read_duration_ms_ = std::chrono::duration_cast<std::chrono::milliseconds>(
       read_finished - read_started).count();
-  const auto device_monotonic_us = (mode_ == Mode::V4l2 || mode_ == Mode::Ccg2 || mode_ == Mode::V4l2Uyvy) &&
-      (last_v4l2_buffer_flags_ & V4L2_BUF_FLAG_TIMESTAMP_MASK) == V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC
-          ? std::optional<std::int64_t>(last_v4l2_timestamp_us_) : std::nullopt;
+  std::optional<std::int64_t> device_monotonic_us;
+  if ((mode_ == Mode::V4l2 || mode_ == Mode::Ccg2 || mode_ == Mode::V4l2Uyvy) &&
+      (last_v4l2_buffer_flags_ & V4L2_BUF_FLAG_TIMESTAMP_MASK) == V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC &&
+      last_v4l2_timestamp_us_ > 0) {
+    const auto calibrated = detail::calibrate_device_monotonic_timestamp_us(
+        last_v4l2_timestamp_us_,
+        v4l2_streamon_steady_at_,
+        last_v4l2_poll_started_,
+        last_v4l2_dqbuf_finished_,
+        last_v4l2_queued_before_poll_,
+        profile_.fps,
+        v4l2_clock_offset_us_,
+        v4l2_clock_offset_active_);
+    v4l2_clock_offset_us_ = calibrated.offset_us;
+    v4l2_clock_offset_active_ = calibrated.offset_applied;
+    device_monotonic_us = calibrated.steady_us;
+  }
   const auto capture_time = detail::select_capture_steady_time(read_started, read_finished, device_monotonic_us);
   captured_steady_at = capture_time.value;
   last_capture_used_device_timestamp_ = capture_time.used_device_timestamp;
@@ -898,6 +931,8 @@ Json CameraFrameSource::capture_diagnostics() const {
           {"buffer_flags", last_v4l2_buffer_flags_},
           {"buffer_index", last_v4l2_buffer_index_},
           {"device_timestamp_us", last_v4l2_timestamp_us_},
+          {"driver_clock_offset_us", v4l2_clock_offset_us_},
+          {"driver_clock_offset_applied", v4l2_clock_offset_active_},
           {"poll_revents", last_v4l2_poll_revents_},
           {"dequeue_eagain_count", v4l2_dequeue_eagain_count_},
           {"bytes_used", last_v4l2_bytes_used_},
