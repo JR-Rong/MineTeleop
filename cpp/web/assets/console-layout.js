@@ -339,6 +339,58 @@
     return { stageW, stageH, area, rects, infillRect };
   }
 
+  // Flush-edge multi-row solver where each row chooses its own exact native height to share a common stage width
+  function solveFlushRows(maxW, maxH, rowCounts, aspects) {
+    let best = null;
+    for (let tw = 240; tw <= maxW; tw += 2) {
+      let offset = 0;
+      let totalH = 0;
+      let actualStageW = 0;
+      const rowsOut = [];
+      let valid = true;
+      for (let r = 0; r < rowCounts.length; r++) {
+        const m = rowCounts[r];
+        let sumR = 0;
+        for (let k = 0; k < m; k++) sumR += aspects[offset + k];
+        const availVW = tw - m * BORDER - (m - 1) * GAP;
+        const vh = Math.round(availVW / sumR);
+        if (vh < 44) { valid = false; break; }
+        const ch = vh + CARD_EXTRA_H;
+        const items = [];
+        let rw = 0;
+        for (let k = 0; k < m; k++) {
+          const vw = Math.round(aspects[offset + k] * vh);
+          const cw = vw + BORDER;
+          items.push({ cw, ch, vw, vh });
+          rw += cw;
+        }
+        if (m > 1) rw += (m - 1) * GAP;
+        actualStageW = Math.max(actualStageW, rw);
+        rowsOut.push({ ch, rw, items });
+        totalH += ch;
+        offset += m;
+      }
+      if (!valid) continue;
+      if (rowCounts.length > 1) totalH += (rowCounts.length - 1) * GAP;
+      if (actualStageW <= maxW && totalH <= maxH) {
+        const rects = [];
+        let area = 0;
+        let y = 0;
+        for (const row of rowsOut) {
+          let x = Math.floor((actualStageW - row.rw) / 2);
+          for (const it of row.items) {
+            rects.push({ x, y, w: it.cw, h: it.ch });
+            area += it.vw * it.vh;
+            x += it.cw + GAP;
+          }
+          y += row.ch + GAP;
+        }
+        best = { stageW: actualStageW, stageH: totalH, area, rects, infillRect: null };
+      } else if (totalH > maxH && actualStageW > maxW) break;
+    }
+    return best;
+  }
+
   function pickBest(candidates) {
     let best = null;
     for (const c of candidates) {
@@ -473,11 +525,16 @@
     if (count === 1) return solveRowMatrix(maxW, maxH, 1, 1, 1, aspects, false);
 
     if (layout === 'b1') {
-      if (count === 2) return pickBest([solveRowMatrix(maxW, maxH, 2, 1, 2, aspects, false), solveRowMatrix(maxW, maxH, 1, 2, 2, aspects, false)]);
-      if (count === 3) return pickBest([solveRowMatrix(maxW, maxH, 3, 1, 3, aspects, false), solveRowMatrix(maxW, maxH, 2, 2, 3, aspects, false)]);
-      if (count === 4) return pickBest([solveRowMatrix(maxW, maxH, 2, 2, 4, aspects, false), solveRowMatrix(maxW, maxH, 4, 1, 4, aspects, false)]);
-      if (count === 5) return pickBest([solveRowMatrix(maxW, maxH, 3, 2, 5, aspects, true), solveRowMatrix(maxW, maxH, 5, 1, 5, aspects, false)]);
-      if (count === 6) return pickBest([solveRowMatrix(maxW, maxH, 3, 2, 6, aspects, false), solveRowMatrix(maxW, maxH, 2, 3, 6, aspects, false)]);
+      if (count === 2) return pickBest([solveRowMatrix(maxW, maxH, 2, 1, 2, aspects, false), solveFlushRows(maxW, maxH, [1, 1], aspects)]);
+      if (count === 3) return pickBest([solveRowMatrix(maxW, maxH, 3, 1, 3, aspects, false), solveFlushRows(maxW, maxH, [1, 2], aspects)]);
+      if (count === 4) return pickBest([solveFlushRows(maxW, maxH, [2, 2], aspects), solveRowMatrix(maxW, maxH, 2, 2, 4, aspects, false), solveRowMatrix(maxW, maxH, 4, 1, 4, aspects, false)]);
+      if (count === 5) return pickBest([solveFlushRows(maxW, maxH, [2, 3], aspects), solveRowMatrix(maxW, maxH, 3, 2, 5, aspects, true), solveRowMatrix(maxW, maxH, 5, 1, 5, aspects, false)]);
+      if (count === 6) return pickBest([
+        solveRowMatrix(maxW, maxH, 3, 2, 6, aspects, false),
+        solveFlushRows(maxW, maxH, [2, 4], aspects),
+        solveFlushRows(maxW, maxH, [3, 3], aspects),
+        solveRowMatrix(maxW, maxH, 2, 3, 6, aspects, false)
+      ]);
       const cols = Math.ceil(Math.sqrt(count * 1.4));
       const rows = Math.ceil(count / cols);
       return solveRowMatrix(maxW, maxH, cols, rows, count, aspects, false);

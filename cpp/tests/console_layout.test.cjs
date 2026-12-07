@@ -61,7 +61,24 @@ for (const R of [1920 / 1536, 1280 / 720, 640 / 480]) {
   }
 }
 
-// 5b. Heterogeneous mixed-resolution cameras on the same vehicle (16:9 front/rear + 5:4 & 4:3 surround)
+// 5b. Heterogeneous mixed-resolution cameras (2x 1920x1080 + 4x 1920x1536, and 16:9 + 5:4 + 4:3)
+const presets = [
+  [1920 / 1080, 1920 / 1080, 1920 / 1080, 1920 / 1080, 1920 / 1080, 1920 / 1080],
+  [1920 / 1080, 1920 / 1080, 1920 / 1536, 1920 / 1536, 1920 / 1536, 1920 / 1536],
+  [1920 / 1536, 1920 / 1536, 1920 / 1536, 1920 / 1536, 1920 / 1536, 1920 / 1536]
+];
+for (const preset of presets) {
+  for (const layout of ['a', 'b1', 'b2']) {
+    for (const [maxW, maxH] of [[960, 660], [1750, 760]]) {
+      const solved = solverSandbox.solveExactLayout(layout, 6, maxW, maxH, preset);
+      assert.ok(solved && solved.rects.length === 6, `preset failed for layout=${layout}`);
+      solved.rects.forEach((rc, i) => {
+        const vw = rc.w - 2, vh = rc.h - 26;
+        assert.ok(Math.abs((vw / vh) - preset[i]) < 0.018, `preset slot ${i} drift in ${layout}`);
+      });
+    }
+  }
+}
 const mixed6 = [1920 / 1080, 1920 / 1080, 1920 / 1536, 1920 / 1536, 1280 / 960, 1280 / 960];
 for (const layout of ['a', 'b1', 'b2']) {
   const solved = solverSandbox.solveExactLayout(layout, 6, 1750, 760, mixed6);
