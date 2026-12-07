@@ -28,8 +28,10 @@ assert.ok(layoutJs.includes("window.localStorage.setItem(STORAGE_KEY, state.layo
 assert.ok(layoutJs.includes('e.currentTarget.blur()'), 'layout/pin buttons must blur on click to avoid stealing Space/WASD driving keys');
 assert.ok(layoutJs.includes('__mineTeleopDesktopSyncLayout'), 'layout updates must notify native video sublayer bridge');
 
-// 4. Verify CSS preserves operator hints/prompts (.key-help, .last-input, .gate-copy, .estop-banner, #can-feedback-panel, #status) and enforces object-fit: contain + 0px camera radius.
+// 4. Verify CSS preserves operator hints/prompts, enforces single-page zero-scroll (.sidebar overflow: hidden), and enforces object-fit: contain + 0px camera radius.
 assert.ok(layoutCss.includes('body .sidebar .key-help {\n  display: block;'), '.key-help prompt must remain visible');
+assert.ok(layoutCss.includes('body .sidebar {') && layoutCss.includes('overflow: hidden;'), '.sidebar must stay flat on one page without scrollbars');
+assert.equal((layoutCss.match(/overflow-y:\s*auto/g) || []).length, 1, 'only modal dialog may use overflow-y: auto; main cockpit must have zero scrollbars');
 assert.ok(layoutCss.includes('body .cockpit-main > #can-feedback-panel'), '8-wheel CAN panel must stay permanently mounted in cockpit-main');
 assert.ok(layoutCss.includes('object-fit: contain;'), 'camera video must use object-fit: contain without cropping');
 assert.ok(!layoutCss.includes('object-fit: cover'), 'camera video must never crop source frames with object-fit: cover');

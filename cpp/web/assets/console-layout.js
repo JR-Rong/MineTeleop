@@ -116,23 +116,89 @@
     '<div class="scene-status" role="status">正在初始化 3D…</div>';
   scenePanel.querySelector('.scene-resume').addEventListener('click', (e) => e.currentTarget.blur());
 
-  // Extract .can-summary into dedicated Vehicle State card in sidebar (keeping all 8 interlock prompts visible)
-  const canSummary = canPanel.querySelector('.can-summary');
-  if (canSummary) {
-    const vehicleState = document.createElement('section');
-    vehicleState.className = 'side-section vehicle-state';
-    vehicleState.innerHTML = '<div class="section-heading"><h2>车辆状态</h2><span class="status-chip">VCU 门限监控</span></div>';
-    vehicleState.appendChild(canSummary);
-    const vcuPanel = document.getElementById('vcu-panel');
-    if (vcuPanel && vcuPanel.parentElement === sidebar) vcuPanel.after(vehicleState);
-    else sidebar.appendChild(vehicleState);
+  // Streamline #keyboard-panel into compact horizontal single-page layout (zero duplicate prose)
+  const kbPanel = document.getElementById('keyboard-panel');
+  if (kbPanel) {
+    const kbHead = kbPanel.querySelector('.section-heading');
+    const keyHelp = kbPanel.querySelector('.key-help');
+    const readiness = document.getElementById('input-readiness');
+    if (kbHead && keyHelp) {
+      keyHelp.title = keyHelp.textContent.trim();
+      keyHelp.textContent = 'D/R锁存 · 松键归零 · E急停';
+      if (readiness && readiness.parentElement === kbHead) kbHead.insertBefore(keyHelp, readiness);
+      else kbHead.appendChild(keyHelp);
+    }
+    const kbGrid = kbPanel.querySelector('.keyboard-grid');
+    const brakeKeys = kbPanel.querySelector('.brake-keys');
+    const lastInput = document.getElementById('last-keyboard-event');
+    if (kbGrid && brakeKeys && lastInput) {
+      const compactRow = document.createElement('div');
+      compactRow.className = 'keyboard-compact-row';
+      const rightStack = document.createElement('div');
+      rightStack.className = 'keyboard-right-stack';
+      kbGrid.before(compactRow);
+      rightStack.append(brakeKeys, lastInput);
+      compactRow.append(kbGrid, rightStack);
+    }
   }
 
+  // Streamline #vcu-panel: inline handshake actions + auto-collapse redundant unsupported-adapter copy
+  const vcuPanel = document.getElementById('vcu-panel');
   for (const [id, label] of [['vcu-connect', '开始握手'], ['vcu-disconnect', '断开握手']]) {
     const button = document.getElementById(id);
     if (button) {
       button.title = button.textContent;
       button.textContent = label;
+    }
+  }
+  if (vcuPanel) {
+    const vcuHead = vcuPanel.querySelector('.section-heading');
+    const vcuStatusEl = document.getElementById('vcu-status');
+    const sideActions = vcuPanel.querySelector('.side-actions');
+    if (vcuHead && vcuStatusEl && sideActions) {
+      const headRight = document.createElement('div');
+      headRight.className = 'vcu-head-right';
+      headRight.append(vcuStatusEl, sideActions);
+      vcuHead.appendChild(headRight);
+    }
+    const limitLabel = vcuPanel.querySelector('.limit-inline > span');
+    if (limitLabel) limitLabel.textContent = '限幅';
+  }
+
+  // Extract .can-summary into compact 4x2 Vehicle State card (deduplicating Speed, Gear, and VCU status)
+  const canSummary = canPanel.querySelector('.can-summary');
+  if (canSummary) {
+    const vehicleState = document.createElement('section');
+    vehicleState.className = 'side-section vehicle-state';
+    vehicleState.innerHTML = '<div class="section-heading"><h2>车辆门限</h2><span class="status-chip">CAN 互锁</span></div>';
+    vehicleState.appendChild(canSummary);
+    if (vcuPanel && vcuPanel.parentElement === sidebar) vcuPanel.after(vehicleState);
+    else sidebar.appendChild(vehicleState);
+  }
+
+  // Deduplicate #monitor-panel: hide 8 redundant metrics already shown in topbar/telemetry/footer, keep 4 unique signals
+  const monitorPanel = document.getElementById('monitor-panel');
+  if (monitorPanel) {
+    const monH2 = monitorPanel.querySelector('.section-heading h2');
+    if (monH2) monH2.textContent = '链路诊断';
+    for (const dupId of [
+      'metric-vehicle', 'metric-session', 'metric-video', 'metric-rtt',
+      'metric-cloud-ack', 'metric-vehicle-result', 'metric-network', 'metric-turn'
+    ]) {
+      const el = document.getElementById(dupId);
+      const box = el ? el.closest('.metric') : null;
+      if (box) box.dataset.dupMetric = 'true';
+    }
+    const labelMap = {
+      'metric-authority': '控制权',
+      'metric-vehicle-accepted': '车端接受',
+      'metric-transient-hold': '链路保持',
+      'metric-time': '时间同步'
+    };
+    for (const [id, shortLabel] of Object.entries(labelMap)) {
+      const el = document.getElementById(id);
+      const span = el && el.parentElement ? el.parentElement.querySelector('span') : null;
+      if (span) span.textContent = shortLabel;
     }
   }
 
@@ -213,19 +279,84 @@
     workspace.after(statusLine);
   }
 
-  // Sync live link RTT / state into Driving Telemetry header tag
+  // Sync compact RTT into Driving Telemetry header tag (avoiding duplication of #webrtc badge text)
   const webrtcEl = document.getElementById('webrtc');
   const rttMetricEl = document.getElementById('metric-rtt');
   const linkTagEl = document.getElementById('cockpit-link-tag');
   function syncLinkTag() {
     if (!linkTagEl) return;
-    const stateTxt = webrtcEl ? webrtcEl.textContent.trim() : '';
     const rttTxt = rttMetricEl ? rttMetricEl.textContent.trim() : '';
-    linkTagEl.textContent = (rttTxt && rttTxt !== '未知') ? (stateTxt + ' · RTT ' + rttTxt) : (stateTxt || '等待连接');
+    const stateTxt = webrtcEl ? webrtcEl.textContent.trim() : '';
+    linkTagEl.textContent = (rttTxt && rttTxt !== '未知') ? ('RTT ' + rttTxt) : (stateTxt || '等待连接');
   }
   if (webrtcEl) new MutationObserver(syncLinkTag).observe(webrtcEl, { childList: true, characterData: true, subtree: true });
   if (rttMetricEl) new MutationObserver(syncLinkTag).observe(rttMetricEl, { childList: true, characterData: true, subtree: true });
   syncLinkTag();
+
+  // Sync VCU unsupported-state collapsing & hover tooltips for single-line truncated fields
+  const vcuStatusNode = document.getElementById('vcu-status');
+  const vcuGateNode = document.getElementById('vcu-gate');
+  const limitsSummaryNode = document.getElementById('control-limits-summary');
+  const alertsNode = document.getElementById('alerts');
+  const canAgeNode = document.getElementById('can-age');
+  function syncSidebarCompactState() {
+    if (vcuPanel) {
+      const sTxt = vcuStatusNode ? vcuStatusNode.textContent.trim() : '';
+      const gTxt = vcuGateNode ? vcuGateNode.textContent.trim() : '';
+      const isCrit = vcuGateNode ? vcuGateNode.classList.contains('critical') : false;
+      const isStatusOk = vcuStatusNode ? vcuStatusNode.classList.contains('ok') : false;
+      const isGateOk = vcuGateNode ? vcuGateNode.classList.contains('ok') : false;
+      const nextUnsup = sTxt.includes('不支持') ? 'true' : 'false';
+      const nextRedund = (!isCrit && (gTxt.includes('不需要 VCU') || (isStatusOk && isGateOk))) ? 'true' : 'false';
+      if (vcuPanel.dataset.vcuUnsupported !== nextUnsup) vcuPanel.dataset.vcuUnsupported = nextUnsup;
+      if (vcuPanel.dataset.gateRedundant !== nextRedund) vcuPanel.dataset.gateRedundant = nextRedund;
+    }
+    for (const el of [vcuGateNode, limitsSummaryNode, alertsNode, canAgeNode, statusLine]) {
+      if (el) {
+        const nextTitle = el.textContent.trim();
+        if (el.title !== nextTitle) el.title = nextTitle;
+      }
+    }
+  }
+  for (const el of [vcuStatusNode, vcuGateNode, limitsSummaryNode, alertsNode, canAgeNode, statusLine]) {
+    if (el) {
+      new MutationObserver(syncSidebarCompactState).observe(el, {
+        childList: true,
+        characterData: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['class']
+      });
+    }
+  }
+  syncSidebarCompactState();
+
+  // Sync live per-camera FPS & latency from #stream-metrics onto each camera tile header badge
+  const streamStatsByCam = new Map();
+  const streamMetricsBody = document.getElementById('stream-metrics');
+  function syncStreamStatsFromTable() {
+    streamStatsByCam.clear();
+    if (streamMetricsBody) {
+      for (const row of streamMetricsBody.querySelectorAll('tr')) {
+        const cells = row.querySelectorAll('td');
+        if (cells.length >= 5) {
+          const camId = cells[0].textContent.trim();
+          const fps = cells[1].textContent.trim();
+          const lat = cells[4].textContent.trim();
+          const parts = [];
+          if (fps && fps !== '—' && fps !== '-') parts.push(/fps/i.test(fps) ? fps : (fps + 'fps'));
+          if (lat && lat !== '—' && lat !== '-' && lat !== '未知') parts.push(lat);
+          if (camId && parts.length) streamStatsByCam.set(camId, parts.join(' · '));
+        }
+      }
+    }
+    for (const tile of camerasEl.querySelectorAll(':scope > .camera')) {
+      updateCameraMetaTag(tile);
+    }
+  }
+  if (streamMetricsBody) {
+    new MutationObserver(syncStreamStatsFromTable).observe(streamMetricsBody, { childList: true, characterData: true, subtree: true });
+  }
 
   // ---------------- Per-Camera Dynamic Native-Resolution Integer Pixel Solver ----------------
   const HEADER_H = 24;
@@ -293,31 +424,47 @@
       maxVhByW = Math.min(maxVhByW, availVW / sumR);
     }
     const maxVhByH = ((maxH - (actualRows - 1) * GAP) / actualRows) - CARD_EXTRA_H;
-    const vh = Math.floor(Math.min(maxVhByW, maxVhByH));
-    if (!Number.isFinite(vh) || vh < 44) return null;
+    const vhStart = Math.floor(Math.min(maxVhByW, maxVhByH));
+    if (!Number.isFinite(vhStart) || vhStart < 44) return null;
 
-    const ch = vh + CARD_EXTRA_H;
-    const rowBoxes = [];
+    let vh = vhStart;
+    let ch = 0;
+    let rowBoxes = [];
     let stageW = 0;
-    for (let r = 0; r < actualRows; r++) {
-      const i0 = r * cols;
-      const i1 = Math.min(totalSlots, i0 + cols);
-      const widths = [];
-      let rw = 0;
-      for (let i = i0; i < i1; i++) {
-        const ratio = i < count ? aspects[i] : aspects[count - 1];
-        const vw = Math.max(44, Math.round(ratio * vh));
-        const cw = vw + BORDER;
-        widths.push({ idx: i, cw, vw });
-        rw += cw;
+    let stageH = 0;
+    let fitted = false;
+    for (let candVh = vhStart; candVh >= Math.max(44, vhStart - 3); candVh--) {
+      const candCh = candVh + CARD_EXTRA_H;
+      const candRows = [];
+      let candW = 0;
+      for (let r = 0; r < actualRows; r++) {
+        const i0 = r * cols;
+        const i1 = Math.min(totalSlots, i0 + cols);
+        const widths = [];
+        let rw = 0;
+        for (let i = i0; i < i1; i++) {
+          const ratio = i < count ? aspects[i] : aspects[count - 1];
+          const vw = Math.max(44, Math.round(ratio * candVh));
+          const cw = vw + BORDER;
+          widths.push({ idx: i, cw, vw });
+          rw += cw;
+        }
+        if (widths.length > 1) rw += (widths.length - 1) * GAP;
+        candW = Math.max(candW, rw);
+        candRows.push({ r, rw, widths });
       }
-      if (widths.length > 1) rw += (widths.length - 1) * GAP;
-      stageW = Math.max(stageW, rw);
-      rowBoxes.push({ r, rw, widths });
+      const candH = actualRows * candCh + (actualRows - 1) * GAP;
+      if (candW <= maxW && candH <= maxH) {
+        vh = candVh;
+        ch = candCh;
+        rowBoxes = candRows;
+        stageW = candW;
+        stageH = candH;
+        fitted = true;
+        break;
+      }
     }
-    if (stageW > maxW) return null;
-    const stageH = actualRows * ch + (actualRows - 1) * GAP;
-    if (stageH > maxH) return null;
+    if (!fitted) return null;
 
     const rects = [];
     let infillRect = null;
@@ -717,15 +864,23 @@
       }
     }
 
-    const metaTag = labelEl.querySelector('.cam-meta-tag');
-    if (metaTag) {
-      const fw = Number(tile.dataset.frameWidth);
-      const fh = Number(tile.dataset.frameHeight);
-      const vid = tile.querySelector('video');
-      if (fw > 0 && fh > 0) metaTag.textContent = fw + '×' + fh;
-      else if (vid && vid.videoWidth > 0 && vid.videoHeight > 0) metaTag.textContent = vid.videoWidth + '×' + vid.videoHeight;
-      else metaTag.textContent = '';
-    }
+    updateCameraMetaTag(tile);
+  }
+
+  function updateCameraMetaTag(tile) {
+    const labelEl = tile.querySelector(':scope > .label');
+    const metaTag = labelEl ? labelEl.querySelector('.cam-meta-tag') : null;
+    if (!metaTag) return;
+    const id = String(tile.dataset.cameraId || tile.id.replace(/^camera-/, ''));
+    const fw = Number(tile.dataset.frameWidth);
+    const fh = Number(tile.dataset.frameHeight);
+    const vid = tile.querySelector('video');
+    const parts = [];
+    if (fw > 0 && fh > 0) parts.push(fw + '×' + fh);
+    else if (vid && vid.videoWidth > 0 && vid.videoHeight > 0) parts.push(vid.videoWidth + '×' + vid.videoHeight);
+    const liveStat = streamStatsByCam.get(id);
+    if (liveStat) parts.push(liveStat);
+    metaTag.textContent = parts.join(' · ');
   }
 
   function currentGearText() {
@@ -860,7 +1015,7 @@
       syncInfillCard(solved.infillRect, count);
       dynStyleEl.textContent = cssLines.join('\n');
     } else if (state.layout === 'b2') {
-      const maxCamH = Math.max(180, upperH - 210);
+      const maxCamH = Math.max(160, upperH - 192);
       const solved = solveExactLayout('b2', count, W, maxCamH, slotAspects);
       if (!solved) return;
       shell.dataset.wideRight = 'false';
