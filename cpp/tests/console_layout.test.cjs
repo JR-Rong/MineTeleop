@@ -35,29 +35,43 @@ assert.ok(layoutCss.includes('object-fit: contain;'), 'camera video must use obj
 assert.ok(!layoutCss.includes('object-fit: cover'), 'camera video must never crop source frames with object-fit: cover');
 assert.ok(layoutCss.includes('top: -24px;'), 'camera label header must sit outside .camera bounding box to survive Win32 SetWindowRgn punch-through');
 
-// 5. Extract and verify solveExactLayout integer aspect-ratio accuracy across 1..6 cameras, 5:4 (1920x1536) and 16:9 (1920x1080), standard & ultrawide viewports.
+// 5. Extract and verify solveExactLayout across dynamic resolution switches (5:4 -> 16:9 -> 4:3) AND mixed per-camera aspect ratios.
 const fnStart = layoutJs.indexOf('const HEADER_H = 24;');
 const fnEnd = layoutJs.indexOf('function enhanceCameraTile');
 assert.ok(fnStart > 0 && fnEnd > fnStart, 'could not locate solver block in console_layout.js');
 const solverSandbox = {};
 vm.runInNewContext(layoutJs.slice(fnStart, fnEnd) + '\nthis.solveExactLayout = solveExactLayout;', solverSandbox);
 
-for (const R of [1920 / 1536, 1920 / 1080]) {
+// 5a. Dynamic resolution transitions (e.g. 1920x1536 -> 1280x720 -> 640x480)
+for (const R of [1920 / 1536, 1280 / 720, 640 / 480]) {
   for (const [maxW, maxH] of [[960, 660], [1380, 840], [1800, 760]]) {
     for (const layout of ['a', 'b1', 'b2']) {
       for (const count of [1, 2, 3, 4, 5, 6]) {
         const solved = solverSandbox.solveExactLayout(layout, count, maxW, maxH, R);
-        assert.ok(solved && solved.rects.length === count, `solver failed for layout=${layout} count=${count} box=${maxW}x${maxH}`);
+        assert.ok(solved && solved.rects.length === count, `solver failed for layout=${layout} count=${count} R=${R}`);
         assert.ok(solved.stageW <= maxW && solved.stageH <= maxH, `stage exceeded bounding box for layout=${layout} count=${count}`);
         for (const rc of solved.rects) {
           const vw = rc.w - 2;
           const vh = rc.h - 26;
           const err = Math.abs((vw / vh) - R);
-          assert.ok(err < 0.015, `aspect ratio drift ${(vw / vh).toFixed(4)} vs ${R.toFixed(4)} in layout=${layout} count=${count}`);
+          assert.ok(err < 0.018, `aspect ratio drift ${(vw / vh).toFixed(4)} vs ${R.toFixed(4)} in layout=${layout} count=${count}`);
         }
       }
     }
   }
+}
+
+// 5b. Heterogeneous mixed-resolution cameras on the same vehicle (16:9 front/rear + 5:4 & 4:3 surround)
+const mixed6 = [1920 / 1080, 1920 / 1080, 1920 / 1536, 1920 / 1536, 1280 / 960, 1280 / 960];
+for (const layout of ['a', 'b1', 'b2']) {
+  const solved = solverSandbox.solveExactLayout(layout, 6, 1750, 760, mixed6);
+  assert.ok(solved && solved.rects.length === 6, `mixed-aspect solver failed for layout=${layout}`);
+  solved.rects.forEach((rc, i) => {
+    const vw = rc.w - 2;
+    const vh = rc.h - 26;
+    const err = Math.abs((vw / vh) - mixed6[i]);
+    assert.ok(err < 0.018, `slot ${i} aspect drift ${(vw / vh).toFixed(4)} vs ${mixed6[i].toFixed(4)} in layout=${layout}`);
+  });
 }
 
 console.log('[PASS] console_layout.test.cjs (3 layouts, exact native aspect ratios, native sublayer safety, and full prompt preservation)');

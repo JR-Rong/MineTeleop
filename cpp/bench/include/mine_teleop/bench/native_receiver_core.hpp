@@ -477,6 +477,7 @@ struct Track {
   double first{}, last_decoded{}, last_consumed{};
   int stalls{};
   std::atomic<int> frame_width{0}, frame_height{0};
+  std::atomic<std::uint64_t> caps_probe_seq{0};
   ~Track() { stop(); if (sink) gst_object_unref(sink); }
   void stop() { consumer.request_stop(); if (consumer.joinable()) consumer.join(); }
   static void remember(std::map<GstClockTime, double>& times, GstClockTime pts, double time) {
@@ -514,7 +515,8 @@ struct Track {
     auto& self = *static_cast<Track*>(data);
     auto* buffer = GST_PAD_PROBE_INFO_BUFFER(info);
     if (buffer) {
-      if (self.frame_width.load(std::memory_order_relaxed) <= 0 && pad) {
+      if (pad && (self.frame_width.load(std::memory_order_relaxed) <= 0 ||
+                  (self.caps_probe_seq.fetch_add(1, std::memory_order_relaxed) & 7U) == 0U)) {
         if (GstCaps* caps = gst_pad_get_current_caps(pad)) {
           if (gst_caps_get_size(caps) > 0) {
             const GstStructure* st_caps = gst_caps_get_structure(caps, 0);

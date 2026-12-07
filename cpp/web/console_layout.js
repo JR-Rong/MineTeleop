@@ -227,54 +227,116 @@
   if (rttMetricEl) new MutationObserver(syncLinkTag).observe(rttMetricEl, { childList: true, characterData: true, subtree: true });
   syncLinkTag();
 
-  // ---------------- Exact Native-Resolution Integer Pixel Camera Solver ----------------
+  // ---------------- Per-Camera Dynamic Native-Resolution Integer Pixel Solver ----------------
   const HEADER_H = 24;
   const BORDER = 2;
   const CARD_EXTRA_H = HEADER_H + BORDER; // 26px total card overhead above pure video rect
   const GAP = 2;
 
-  function detectNativeAspect(tiles) {
+  function detectTileAspect(tile, fallback) {
+    const fw = Number(tile.dataset.frameWidth);
+    const fh = Number(tile.dataset.frameHeight);
+    if (fw > 0 && fh > 0) return fw / fh;
+    const vid = tile.querySelector('video');
+    if (vid && vid.videoWidth > 0 && vid.videoHeight > 0) {
+      return vid.videoWidth / vid.videoHeight;
+    }
+    const id = String(tile.dataset.cameraId || '');
+    if (id.startsWith('isx031')) return 1920 / 1536;
+    if (id.startsWith('ccg2') || id.startsWith('drive_') || id.startsWith('fish_')) return 16 / 9;
+    return fallback || (1920 / 1536);
+  }
+
+  function detectTileAspects(tiles) {
+    let known = 0;
     for (const tile of tiles) {
       const fw = Number(tile.dataset.frameWidth);
       const fh = Number(tile.dataset.frameHeight);
-      if (fw > 0 && fh > 0) return fw / fh;
+      if (fw > 0 && fh > 0) { known = fw / fh; break; }
       const vid = tile.querySelector('video');
       if (vid && vid.videoWidth > 0 && vid.videoHeight > 0) {
-        return vid.videoWidth / vid.videoHeight;
+        known = vid.videoWidth / vid.videoHeight;
+        break;
       }
     }
-    for (const tile of tiles) {
-      const id = String(tile.dataset.cameraId || '');
-      if (id.startsWith('isx031')) return 1920 / 1536;
-      if (id.startsWith('ccg2') || id.startsWith('drive_') || id.startsWith('fish_')) return 16 / 9;
-    }
-    return 1920 / 1536;
+    return tiles.map((t) => detectTileAspect(t, known));
   }
 
-  function solveEqualMatrix(maxW, maxH, cols, rows, count, R, withInfill) {
-    const hW = (((maxW - (cols - 1) * GAP) / cols) - BORDER) / R;
-    const hH = ((maxH - (rows - 1) * GAP) / rows) - CARD_EXTRA_H;
-    const vh = Math.floor(Math.min(hW, hH));
-    if (vh < 44) return null;
-    const vw = Math.max(44, Math.round(R * vh));
-    const cw = vw + BORDER;
-    const ch = vh + CARD_EXTRA_H;
-    const rects = [];
-    for (let i = 0; i < count; i++) {
-      const r = Math.floor(i / cols);
-      const c = i % cols;
-      rects.push({ x: c * (cw + GAP), y: r * (ch + GAP), w: cw, h: ch });
+  function normalizeAspects(count, aspectOrArray) {
+    if (Array.isArray(aspectOrArray) && aspectOrArray.length > 0) {
+      const out = [];
+      for (let i = 0; i < count; i++) {
+        const v = Number(aspectOrArray[i]);
+        out.push(Number.isFinite(v) && v > 0.2 && v < 6 ? v : Number(aspectOrArray[0]) || 1.25);
+      }
+      return out;
     }
-    const infillRect = (withInfill && count < cols * rows)
-      ? { x: (cols - 1) * (cw + GAP), y: (rows - 1) * (ch + GAP), w: cw, h: ch }
-      : null;
-    return {
-      stageW: cols * cw + (cols - 1) * GAP,
-      stageH: rows * ch + (rows - 1) * GAP,
-      area: count * vw * vh,
-      rects,
-      infillRect
-    };
+    const r = (Number.isFinite(Number(aspectOrArray)) && Number(aspectOrArray) > 0.2) ? Number(aspectOrArray) : 1.25;
+    return Array.from({ length: count }, () => r);
+  }
+
+  // Row-aligned matrix supporting both uniform and mixed per-camera aspect ratios
+  function solveRowMatrix(maxW, maxH, cols, rows, count, aspects, withInfill) {
+    const totalSlots = count + (withInfill && count < cols * rows ? 1 : 0);
+    const actualRows = Math.max(rows, Math.ceil(totalSlots / cols));
+    let maxVhByW = Infinity;
+    for (let r = 0; r < actualRows; r++) {
+      const i0 = r * cols;
+      const i1 = Math.min(totalSlots, i0 + cols);
+      const m = i1 - i0;
+      if (m <= 0) continue;
+      let sumR = 0;
+      for (let i = i0; i < i1; i++) {
+        sumR += i < count ? aspects[i] : aspects[count - 1];
+      }
+      const availVW = maxW - m * BORDER - (m - 1) * GAP;
+      maxVhByW = Math.min(maxVhByW, availVW / sumR);
+    }
+    const maxVhByH = ((maxH - (actualRows - 1) * GAP) / actualRows) - CARD_EXTRA_H;
+    const vh = Math.floor(Math.min(maxVhByW, maxVhByH));
+    if (!Number.isFinite(vh) || vh < 44) return null;
+
+    const ch = vh + CARD_EXTRA_H;
+    const rowBoxes = [];
+    let stageW = 0;
+    for (let r = 0; r < actualRows; r++) {
+      const i0 = r * cols;
+      const i1 = Math.min(totalSlots, i0 + cols);
+      const widths = [];
+      let rw = 0;
+      for (let i = i0; i < i1; i++) {
+        const ratio = i < count ? aspects[i] : aspects[count - 1];
+        const vw = Math.max(44, Math.round(ratio * vh));
+        const cw = vw + BORDER;
+        widths.push({ idx: i, cw, vw });
+        rw += cw;
+      }
+      if (widths.length > 1) rw += (widths.length - 1) * GAP;
+      stageW = Math.max(stageW, rw);
+      rowBoxes.push({ r, rw, widths });
+    }
+    if (stageW > maxW) return null;
+    const stageH = actualRows * ch + (actualRows - 1) * GAP;
+    if (stageH > maxH) return null;
+
+    const rects = [];
+    let infillRect = null;
+    let area = 0;
+    for (const row of rowBoxes) {
+      let x = Math.floor((stageW - row.rw) / 2);
+      const y = row.r * (ch + GAP);
+      for (const item of row.widths) {
+        const box = { x, y, w: item.cw, h: ch };
+        if (item.idx < count) {
+          rects.push(box);
+          area += item.vw * vh;
+        } else {
+          infillRect = box;
+        }
+        x += item.cw + GAP;
+      }
+    }
+    return { stageW, stageH, area, rects, infillRect };
   }
 
   function pickBest(candidates) {
@@ -285,64 +347,151 @@
     return best;
   }
 
-  function solvePrimaryWithRightStack(maxW, maxH, auxCols, auxRows, auxCount, R, withInfill) {
+  // Left full-height Primary (aspects[0]) + Right multi-row Aux groups (aspects[1..])
+  function solvePrimaryWithRightRows(maxW, maxH, rowCounts, aspects) {
     let best = null;
-    for (let vhA = 44; vhA <= 600; vhA++) {
-      const vwA = Math.round(R * vhA);
-      const cwA = vwA + BORDER;
-      const chA = vhA + CARD_EXTRA_H;
-      const chPri = auxRows * chA + (auxRows - 1) * GAP;
-      const vhPri = chPri - CARD_EXTRA_H;
-      const vwPri = Math.round(R * vhPri);
-      const cwPri = vwPri + BORDER;
-      const stageW = cwPri + GAP + auxCols * cwA + (auxCols - 1) * GAP;
-      const stageH = chPri;
-      if (stageW <= maxW && stageH <= maxH) {
-        const xR = cwPri + GAP;
-        const rects = [{ x: 0, y: 0, w: cwPri, h: chPri }];
-        for (let i = 0; i < auxCount; i++) {
-          const r = Math.floor(i / auxCols);
-          const c = i % auxCols;
-          rects.push({ x: xR + c * (cwA + GAP), y: r * (chA + GAP), w: cwA, h: chA });
+    for (let rw = 100; rw <= maxW; rw += 2) {
+      let offset = 1;
+      const rowData = [];
+      let valid = true;
+      let totalRightH = 0;
+      for (let r = 0; r < rowCounts.length; r++) {
+        const m = rowCounts[r];
+        let sumR = 0;
+        for (let k = 0; k < m; k++) sumR += aspects[offset + k];
+        const availVW = rw - m * BORDER - (m - 1) * GAP;
+        const vh = Math.round(availVW / sumR);
+        if (vh < 44) { valid = false; break; }
+        const ch = vh + CARD_EXTRA_H;
+        const items = [];
+        let actualRW = 0;
+        for (let k = 0; k < m; k++) {
+          const vw = Math.round(aspects[offset + k] * vh);
+          const cw = vw + BORDER;
+          items.push({ cw, ch, vw, vh });
+          actualRW += cw;
         }
-        const infillRect = (withInfill && auxCount < auxCols * auxRows)
-          ? { x: xR + (auxCols - 1) * (cwA + GAP), y: (auxRows - 1) * (chA + GAP), w: cwA, h: chA }
-          : null;
-        best = {
-          stageW, stageH,
-          area: vwPri * vhPri + auxCount * vwA * vhA,
-          rects,
-          infillRect
-        };
+        if (m > 1) actualRW += (m - 1) * GAP;
+        rowData.push({ ch, actualRW, items });
+        totalRightH += ch;
+        offset += m;
+      }
+      if (!valid) continue;
+      totalRightH += (rowCounts.length - 1) * GAP;
+      const vhPri = totalRightH - CARD_EXTRA_H;
+      if (vhPri < 44) continue;
+      const vwPri = Math.round(aspects[0] * vhPri);
+      const cwPri = vwPri + BORDER;
+      const maxActualRW = Math.max(...rowData.map((d) => d.actualRW));
+      const stageW = cwPri + GAP + maxActualRW;
+      const stageH = totalRightH;
+      if (stageW <= maxW && stageH <= maxH) {
+        const rects = [{ x: 0, y: 0, w: cwPri, h: totalRightH }];
+        let area = vwPri * vhPri;
+        let y = 0;
+        for (const rd of rowData) {
+          let x = cwPri + GAP + Math.floor((maxActualRW - rd.actualRW) / 2);
+          for (const it of rd.items) {
+            rects.push({ x, y, w: it.cw, h: it.ch });
+            area += it.vw * it.vh;
+            x += it.cw + GAP;
+          }
+          y += rd.ch + GAP;
+        }
+        best = { stageW, stageH, area, rects, infillRect: null };
       } else if (stageH > maxH && stageW > maxW) break;
     }
     return best;
   }
 
-  function solveExactLayout(layout, count, maxW, maxH, R) {
+  // Top [Left Primary (aspects[0]) + Right Stacked Aux (aspects[1..topAuxCount])] + Bottom [Aux Row]
+  function solvePrimaryTopWithBottomRow(maxW, maxH, rightStackCount, aspects) {
+    let best = null;
+    const botCount = aspects.length - 1 - rightStackCount;
+    for (let cwR = 90; cwR <= maxW; cwR += 2) {
+      let topH = 0;
+      const rightBoxes = [];
+      let ok = true;
+      for (let i = 0; i < rightStackCount; i++) {
+        const vw = cwR - BORDER;
+        const vh = Math.round(vw / aspects[1 + i]);
+        if (vh < 44) { ok = false; break; }
+        const ch = vh + CARD_EXTRA_H;
+        rightBoxes.push({ cw: cwR, ch, vw, vh });
+        topH += ch;
+      }
+      if (!ok) continue;
+      if (rightStackCount > 1) topH += (rightStackCount - 1) * GAP;
+      const vhPri = topH - CARD_EXTRA_H;
+      const vwPri = Math.round(aspects[0] * vhPri);
+      const cwPri = vwPri + BORDER;
+      const topW = rightStackCount > 0 ? (cwPri + GAP + cwR) : cwPri;
+
+      let sumBotR = 0;
+      for (let j = 0; j < botCount; j++) sumBotR += aspects[1 + rightStackCount + j];
+      const availBotVW = topW - botCount * BORDER - (botCount - 1) * GAP;
+      const vhBot = Math.round(availBotVW / sumBotR);
+      if (vhBot < 44) continue;
+      const chBot = vhBot + CARD_EXTRA_H;
+      const botItems = [];
+      let botW = 0;
+      for (let j = 0; j < botCount; j++) {
+        const vwB = Math.round(aspects[1 + rightStackCount + j] * vhBot);
+        const cwB = vwB + BORDER;
+        botItems.push({ cw: cwB, ch: chBot, vw: vwB, vh: vhBot });
+        botW += cwB;
+      }
+      if (botCount > 1) botW += (botCount - 1) * GAP;
+
+      const stageW = Math.max(topW, botW);
+      const stageH = topH + GAP + chBot;
+      if (stageW <= maxW && stageH <= maxH) {
+        const xTop0 = Math.floor((stageW - topW) / 2);
+        const rects = [{ x: xTop0, y: 0, w: cwPri, h: topH }];
+        let area = vwPri * vhPri;
+        let ry = 0;
+        for (const rb of rightBoxes) {
+          rects.push({ x: xTop0 + cwPri + GAP, y: ry, w: rb.cw, h: rb.ch });
+          area += rb.vw * rb.vh;
+          ry += rb.ch + GAP;
+        }
+        let bx = Math.floor((stageW - botW) / 2);
+        for (const bi of botItems) {
+          rects.push({ x: bx, y: topH + GAP, w: bi.cw, h: bi.ch });
+          area += bi.vw * bi.vh;
+          bx += bi.cw + GAP;
+        }
+        best = { stageW, stageH, area, rects, infillRect: null };
+      } else if (stageH > maxH && stageW > maxW) break;
+    }
+    return best;
+  }
+
+  function solveExactLayout(layout, count, maxW, maxH, aspectOrArray) {
     if (count <= 0) return null;
-    if (count === 1) return solveEqualMatrix(maxW, maxH, 1, 1, 1, R, false);
+    const aspects = normalizeAspects(count, aspectOrArray);
+    if (count === 1) return solveRowMatrix(maxW, maxH, 1, 1, 1, aspects, false);
 
     if (layout === 'b1') {
-      if (count === 2) return pickBest([solveEqualMatrix(maxW, maxH, 2, 1, 2, R, false), solveEqualMatrix(maxW, maxH, 1, 2, 2, R, false)]);
-      if (count === 3) return pickBest([solveEqualMatrix(maxW, maxH, 3, 1, 3, R, false), solveEqualMatrix(maxW, maxH, 2, 2, 3, R, false)]);
-      if (count === 4) return pickBest([solveEqualMatrix(maxW, maxH, 2, 2, 4, R, false), solveEqualMatrix(maxW, maxH, 4, 1, 4, R, false)]);
-      if (count === 5) return pickBest([solveEqualMatrix(maxW, maxH, 3, 2, 5, R, true), solveEqualMatrix(maxW, maxH, 5, 1, 5, R, false)]);
-      if (count === 6) return pickBest([solveEqualMatrix(maxW, maxH, 3, 2, 6, R, false), solveEqualMatrix(maxW, maxH, 2, 3, 6, R, false)]);
+      if (count === 2) return pickBest([solveRowMatrix(maxW, maxH, 2, 1, 2, aspects, false), solveRowMatrix(maxW, maxH, 1, 2, 2, aspects, false)]);
+      if (count === 3) return pickBest([solveRowMatrix(maxW, maxH, 3, 1, 3, aspects, false), solveRowMatrix(maxW, maxH, 2, 2, 3, aspects, false)]);
+      if (count === 4) return pickBest([solveRowMatrix(maxW, maxH, 2, 2, 4, aspects, false), solveRowMatrix(maxW, maxH, 4, 1, 4, aspects, false)]);
+      if (count === 5) return pickBest([solveRowMatrix(maxW, maxH, 3, 2, 5, aspects, true), solveRowMatrix(maxW, maxH, 5, 1, 5, aspects, false)]);
+      if (count === 6) return pickBest([solveRowMatrix(maxW, maxH, 3, 2, 6, aspects, false), solveRowMatrix(maxW, maxH, 2, 3, 6, aspects, false)]);
       const cols = Math.ceil(Math.sqrt(count * 1.4));
       const rows = Math.ceil(count / cols);
-      return solveEqualMatrix(maxW, maxH, cols, rows, count, R, false);
+      return solveRowMatrix(maxW, maxH, cols, rows, count, aspects, false);
     }
 
     if (layout === 'a') {
       if (count === 2) {
         let best2 = null;
         for (let vhA = 50; vhA <= 650; vhA++) {
-          const vwA = Math.round(R * vhA);
+          const vwA = Math.round(aspects[1] * vhA);
           const cwA = vwA + BORDER;
           const chA = vhA + CARD_EXTRA_H;
           const vhPri = Math.round(vhA * 1.32);
-          const vwPri = Math.round(R * vhPri);
+          const vwPri = Math.round(aspects[0] * vhPri);
           const cwPri = vwPri + BORDER;
           const chPri = vhPri + CARD_EXTRA_H;
           const stageW = cwPri + GAP + cwA;
@@ -359,157 +508,44 @@
             };
           } else if (stageH > maxH && stageW > maxW) break;
         }
-        return pickBest([best2, solveEqualMatrix(maxW, maxH, 2, 1, 2, R, false), solveEqualMatrix(maxW, maxH, 1, 2, 2, R, false)]);
+        return pickBest([best2, solveRowMatrix(maxW, maxH, 2, 1, 2, aspects, false), solveRowMatrix(maxW, maxH, 1, 2, 2, aspects, false)]);
       }
 
       if (count === 3) {
         return pickBest([
-          solvePrimaryWithRightStack(maxW, maxH, 1, 2, 2, R, false),
-          solveEqualMatrix(maxW, maxH, 3, 1, 3, R, false)
+          solvePrimaryWithRightRows(maxW, maxH, [1, 1], aspects),
+          solvePrimaryTopWithBottomRow(maxW, maxH, 0, aspects),
+          solveRowMatrix(maxW, maxH, 3, 1, 3, aspects, false)
         ]);
       }
 
       if (count === 4) {
-        let bestTall = null;
-        for (let vhA = 44; vhA <= 420; vhA++) {
-          const vwA = Math.round(R * vhA);
-          const cwA = vwA + BORDER;
-          const chA = vhA + CARD_EXTRA_H;
-          const stageW = 3 * cwA + 2 * GAP;
-          const cwPri = stageW;
-          const vwPri = cwPri - BORDER;
-          const vhPri = Math.round(vwPri / R);
-          const chPri = vhPri + CARD_EXTRA_H;
-          const stageH = chPri + GAP + chA;
-          if (stageW <= maxW && stageH <= maxH) {
-            bestTall = {
-              stageW, stageH,
-              area: vwPri * vhPri + 3 * vwA * vhA,
-              infillRect: null,
-              rects: [
-                { x: 0, y: 0, w: cwPri, h: chPri },
-                { x: 0, y: chPri + GAP, w: cwA, h: chA },
-                { x: cwA + GAP, y: chPri + GAP, w: cwA, h: chA },
-                { x: 2 * (cwA + GAP), y: chPri + GAP, w: cwA, h: chA }
-              ]
-            };
-          } else if (stageH > maxH && stageW > maxW) break;
-        }
-        return pickBest([solvePrimaryWithRightStack(maxW, maxH, 1, 3, 3, R, false), bestTall]);
+        return pickBest([
+          solvePrimaryWithRightRows(maxW, maxH, [1, 1, 1], aspects),
+          solvePrimaryTopWithBottomRow(maxW, maxH, 0, aspects)
+        ]);
       }
 
       if (count === 5) {
-        let bestTall = null;
-        for (let vhR = 44; vhR <= 450; vhR++) {
-          const vwR = Math.round(R * vhR);
-          const cwR = vwR + BORDER;
-          const chR = vhR + CARD_EXTRA_H;
-          const topH = 2 * chR + GAP;
-          const vhPri = topH - CARD_EXTRA_H;
-          const vwPri = Math.round(R * vhPri);
-          const cwPri = vwPri + BORDER;
-          const topW = cwPri + GAP + cwR;
-          if ((topW - GAP) % 2 !== 0) continue;
-          const cwBot = (topW - GAP) / 2;
-          const vwBot = cwBot - BORDER;
-          const vhBot = Math.round(vwBot / R);
-          const chBot = vhBot + CARD_EXTRA_H;
-          const stageW = topW;
-          const stageH = topH + GAP + chBot;
-          if (stageW <= maxW && stageH <= maxH) {
-            bestTall = {
-              stageW, stageH,
-              area: vwPri * vhPri + 2 * vwR * vhR + 2 * vwBot * vhBot,
-              infillRect: null,
-              rects: [
-                { x: 0, y: 0, w: cwPri, h: topH },
-                { x: cwPri + GAP, y: 0, w: cwR, h: chR },
-                { x: cwPri + GAP, y: chR + GAP, w: cwR, h: chR },
-                { x: 0, y: topH + GAP, w: cwBot, h: chBot },
-                { x: cwBot + GAP, y: topH + GAP, w: cwBot, h: chBot }
-              ]
-            };
-          } else if (stageH > maxH && stageW > maxW) break;
-        }
-        return pickBest([solvePrimaryWithRightStack(maxW, maxH, 2, 2, 4, R, false), bestTall]);
+        return pickBest([
+          solvePrimaryWithRightRows(maxW, maxH, [2, 2], aspects),
+          solvePrimaryTopWithBottomRow(maxW, maxH, 2, aspects)
+        ]);
       }
 
       if (count === 6) {
-        let bestWide = null;
-        for (let cwBot = 96; cwBot <= 720; cwBot += 2) {
-          const vwBot = cwBot - BORDER;
-          const vhBot = Math.round(vwBot / R);
-          const chBot = vhBot + CARD_EXTRA_H;
-          const rw = 3 * cwBot + 2 * GAP;
-          const cwTop = (rw - GAP) / 2;
-          const vwTop = cwTop - BORDER;
-          const vhTop = Math.round(vwTop / R);
-          const chTop = vhTop + CARD_EXTRA_H;
-          const chPri = chTop + GAP + chBot;
-          const vhPri = chPri - CARD_EXTRA_H;
-          const vwPri = Math.round(R * vhPri);
-          const cwPri = vwPri + BORDER;
-          const stageW = cwPri + GAP + rw;
-          const stageH = chPri;
-          if (stageW <= maxW && stageH <= maxH) {
-            const xR = cwPri + GAP;
-            bestWide = {
-              stageW, stageH,
-              area: vwPri * vhPri + 2 * vwTop * vhTop + 3 * vwBot * vhBot,
-              infillRect: null,
-              rects: [
-                { x: 0, y: 0, w: cwPri, h: chPri },
-                { x: xR, y: 0, w: cwTop, h: chTop },
-                { x: xR + cwTop + GAP, y: 0, w: cwTop, h: chTop },
-                { x: xR, y: chTop + GAP, w: cwBot, h: chBot },
-                { x: xR + cwBot + GAP, y: chTop + GAP, w: cwBot, h: chBot },
-                { x: xR + 2 * (cwBot + GAP), y: chTop + GAP, w: cwBot, h: chBot }
-              ]
-            };
-          } else if (stageH > maxH && stageW > maxW) break;
-        }
-
-        let bestTall = null;
-        for (let vhR = 44; vhR <= 450; vhR++) {
-          const vwR = Math.round(R * vhR);
-          const cwR = vwR + BORDER;
-          const chR = vhR + CARD_EXTRA_H;
-          const topH = 2 * chR + GAP;
-          const vhPri = topH - CARD_EXTRA_H;
-          const vwPri = Math.round(R * vhPri);
-          const cwPri = vwPri + BORDER;
-          const topW = cwPri + GAP + cwR;
-          if ((topW - 2 * GAP) % 3 !== 0) continue;
-          const cwBot = (topW - 2 * GAP) / 3;
-          const vwBot = cwBot - BORDER;
-          const vhBot = Math.round(vwBot / R);
-          const chBot = vhBot + CARD_EXTRA_H;
-          const stageW = topW;
-          const stageH = topH + GAP + chBot;
-          if (stageW <= maxW && stageH <= maxH) {
-            bestTall = {
-              stageW, stageH,
-              area: vwPri * vhPri + 2 * vwR * vhR + 3 * vwBot * vhBot,
-              infillRect: null,
-              rects: [
-                { x: 0, y: 0, w: cwPri, h: topH },
-                { x: cwPri + GAP, y: 0, w: cwR, h: chR },
-                { x: cwPri + GAP, y: chR + GAP, w: cwR, h: chR },
-                { x: 0, y: topH + GAP, w: cwBot, h: chBot },
-                { x: cwBot + GAP, y: topH + GAP, w: cwBot, h: chBot },
-                { x: 2 * (cwBot + GAP), y: topH + GAP, w: cwBot, h: chBot }
-              ]
-            };
-          } else if (stageH > maxH && stageW > maxW) break;
-        }
-        return pickBest([bestWide, bestTall]);
+        return pickBest([
+          solvePrimaryWithRightRows(maxW, maxH, [2, 3], aspects),
+          solvePrimaryTopWithBottomRow(maxW, maxH, 2, aspects)
+        ]);
       }
 
       const auxCount = count - 1;
-      const auxCols = Math.ceil(auxCount / 2);
+      const row1 = Math.floor(auxCount / 2);
+      const row2 = auxCount - row1;
       return pickBest([
-        solvePrimaryWithRightStack(maxW, maxH, auxCols, 2, auxCount, R, false),
-        solveEqualMatrix(maxW, maxH, Math.ceil(count / 2), 2, count, R, false)
+        solvePrimaryWithRightRows(maxW, maxH, [row1, row2], aspects),
+        solveRowMatrix(maxW, maxH, Math.ceil(count / 2), 2, count, aspects, false)
       ]);
     }
 
@@ -519,39 +555,61 @@
         const auxCount = count - 2;
         const auxCols = Math.ceil(auxCount / 2);
         for (let vhA = 44; vhA <= 450; vhA++) {
-          const vwA = Math.round(R * vhA);
-          const cwA = vwA + BORDER;
           const chA = vhA + CARD_EXTRA_H;
           const chMain = 2 * chA + GAP;
           const vhMain = chMain - CARD_EXTRA_H;
-          const vwMain = Math.round(R * vhMain);
-          const cwMain = vwMain + BORDER;
-          const stageW = 2 * cwMain + 2 * GAP + auxCols * cwA + (auxCols - 1) * GAP;
+          const vwMain0 = Math.round(aspects[0] * vhMain);
+          const cwMain0 = vwMain0 + BORDER;
+          const vwMain1 = Math.round(aspects[1] * vhMain);
+          const cwMain1 = vwMain1 + BORDER;
+
+          const auxRowRects = [[], []];
+          let auxArea = 0;
+          for (let i = 0; i < auxCount; i++) {
+            const r = Math.floor(i / auxCols);
+            const vwA = Math.round(aspects[2 + i] * vhA);
+            auxRowRects[r].push({ cw: vwA + BORDER, vw: vwA });
+            auxArea += vwA * vhA;
+          }
+          let infillW = 0;
+          if (auxCount < auxCols * 2) {
+            const vwInf = Math.round(aspects[count - 1] * vhA);
+            infillW = vwInf + BORDER;
+          }
+          const rw0 = auxRowRects[0].reduce((s, x) => s + x.cw, 0) + Math.max(0, auxRowRects[0].length - 1) * GAP;
+          const r1Count = auxRowRects[1].length + (infillW > 0 ? 1 : 0);
+          const rw1 = auxRowRects[1].reduce((s, x) => s + x.cw, 0) + infillW + Math.max(0, r1Count - 1) * GAP;
+          const auxBlockW = Math.max(rw0, rw1);
+          const stageW = cwMain0 + GAP + cwMain1 + GAP + auxBlockW;
           const stageH = chMain;
+
           if (stageW <= maxW && stageH <= maxH) {
             const rects = [
-              { x: 0, y: 0, w: cwMain, h: chMain },
-              { x: cwMain + GAP, y: 0, w: cwMain, h: chMain }
+              { x: 0, y: 0, w: cwMain0, h: chMain },
+              { x: cwMain0 + GAP, y: 0, w: cwMain1, h: chMain }
             ];
-            const xAux0 = 2 * (cwMain + GAP);
-            for (let i = 0; i < auxCount; i++) {
-              const r = Math.floor(i / auxCols);
-              const c = i % auxCols;
-              rects.push({ x: xAux0 + c * (cwA + GAP), y: r * (chA + GAP), w: cwA, h: chA });
+            const xAux0 = cwMain0 + GAP + cwMain1 + GAP;
+            for (let r = 0; r < 2; r++) {
+              let x = xAux0;
+              const y = r * (chA + GAP);
+              for (const it of auxRowRects[r]) {
+                rects.push({ x, y, w: it.cw, h: chA });
+                x += it.cw + GAP;
+              }
             }
-            const infillRect = (auxCount < auxCols * 2)
-              ? { x: xAux0 + (auxCols - 1) * (cwA + GAP), y: chA + GAP, w: cwA, h: chA }
+            const infillRect = infillW > 0
+              ? { x: xAux0 + rw1 - infillW, y: chA + GAP, w: infillW, h: chA }
               : null;
             bestDual = {
               stageW, stageH,
-              area: 2 * vwMain * vhMain + auxCount * vwA * vhA,
+              area: vwMain0 * vhMain + vwMain1 * vhMain + auxArea,
               rects,
               infillRect
             };
           } else if (stageH > maxH && stageW > maxW) break;
         }
       }
-      const bestHorizon = solveEqualMatrix(maxW, maxH, count, 1, count, R, false);
+      const bestHorizon = solveRowMatrix(maxW, maxH, count, 1, count, aspects, false);
       return pickBest([bestDual, bestHorizon]);
     }
 
@@ -709,12 +767,12 @@
     const H = Math.max(400, Math.floor(wsRect.height) - 4);
     const canH = Math.ceil(canPanel.getBoundingClientRect().height) || 104;
     const upperH = Math.max(240, H - canH - 2);
-    const R = detectNativeAspect(tiles);
+    const slotAspects = detectTileAspects(orderedTiles);
 
     if (state.layout === 'a' || state.layout === 'b1') {
       const minSideW = W >= 2100 ? 760 : (W >= 1560 ? 480 : 432);
       const maxStageW = Math.max(380, W - minSideW - 2);
-      const solved = solveExactLayout(state.layout, count, maxStageW, upperH, R);
+      const solved = solveExactLayout(state.layout, count, maxStageW, upperH, slotAspects);
       if (!solved) return;
 
       const sideW = W - solved.stageW - 2;
@@ -746,7 +804,7 @@
       dynStyleEl.textContent = cssLines.join('\n');
     } else if (state.layout === 'b2') {
       const maxCamH = Math.max(180, upperH - 210);
-      const solved = solveExactLayout('b2', count, W, maxCamH, R);
+      const solved = solveExactLayout('b2', count, W, maxCamH, slotAspects);
       if (!solved) return;
       shell.dataset.wideRight = 'false';
 
