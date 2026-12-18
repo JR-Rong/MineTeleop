@@ -1451,8 +1451,12 @@ void drive_until_motion(Fixture& fixture, bool expect_negotiated) {
       { std::lock_guard lock(fixture.car_mutex); fixture.vehicle->set_control_braking_wait(false, utc(), ControlRecoveryCause::ControlLink); }
       released = true;
     }
-    // The vehicle re-arms on an accepted neutral command; pressing before that is rejected as degraded_neutral_required.
-    if (released && !pressed && !view.timing.value("control_braking_wait", true) && !view.timing.value("rearm_required", true)) {
+    // The selection receipt can invalidate the driver's last neutral input
+    // after the vehicle has re-armed. Keep refreshing neutral until the
+    // driver also reports that it can accept the first press.
+    if (released && !pressed && !view.timing.value("control_braking_wait", true) &&
+        !view.timing.value("rearm_required", true) &&
+        !fixture.last_received_payload.value("intent_requires_fresh_input", true)) {
       fixture.requested_throttle = 0.4; fixture.input(); pressed = true;
     }
     if (pressed && !view.timing.value("control_braking_wait", true) && view.output.throttle_feedback > 0.0 &&
