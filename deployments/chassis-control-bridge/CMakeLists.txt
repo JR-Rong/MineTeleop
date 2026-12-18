@@ -28,6 +28,8 @@ find_package(Threads REQUIRED)
 
 add_library(mine_teleop_chassis_bridge SHARED
   chassis_control_bridge.cpp
+  chassis_bridge_io.cpp
+  chassis_bridge_internal.hpp
   mine_teleop_chassis_bridge.h
   "${MINE_TELEOP_REPOSITORY_ROOT}/cpp/src/vcu.cpp"
 )

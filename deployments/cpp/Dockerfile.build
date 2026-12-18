@@ -386,8 +386,7 @@ ENV GST_REGISTRY="/tmp/mine-teleop-gstreamer-registry.bin"
 ENV SSL_CERT_FILE="/opt/mine-teleop/etc/ssl/certs/ca-certificates.crt"
 RUN groupadd --system mineteleop \
     && useradd --system --gid mineteleop --home-dir /opt/mine-teleop --shell /usr/sbin/nologin mineteleop \
-    && mkdir -p /var/lib/mine-teleop/recordings /var/lib/mine-teleop/uploader \
-    && chown -R mineteleop:mineteleop /var/lib/mine-teleop
+      && chown -R mineteleop:mineteleop /var/lib/mine-teleop
 USER mineteleop
 WORKDIR /opt/mine-teleop
 ENTRYPOINT ["/opt/mine-teleop/mine-teleop"]

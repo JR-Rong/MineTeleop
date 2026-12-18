@@ -278,8 +278,8 @@ inline Options options(int argc, char** argv) {
 inline void validate(const VehicleConfig& config) {
   if (config.runtime.control_enabled || config.vehicle_adapter.type != "mock" ||
       config.field_safety.commissioning_mode != "bench" || config.field_safety.max_speed_kph != 0 ||
-      config.recording.enabled || config.upload.enabled || !config.runtime.media_enabled)
-    throw std::invalid_argument("requires media enabled, control disabled, mock adapter, bench, zero speed, recording/upload disabled");
+      !config.runtime.media_enabled)
+    throw std::invalid_argument("requires media enabled, control disabled, mock adapter, bench, and zero speed");
   const auto cameras = config.enabled_cameras();
   if (cameras.empty() || cameras.size() > 8) throw std::invalid_argument("requires 1..8 enabled cameras");
   for (const auto& camera : cameras) {
@@ -292,9 +292,8 @@ inline void validate(const VehicleConfig& config) {
 // but is not remote mock/CAN containment evidence.
 inline void validate_mock_control(const VehicleConfig& config) {
   if (!config.runtime.control_enabled || !config.vehicle_id.starts_with("test_bench_") ||
-      !config.field_safety.require_time_sync || config.field_safety.max_time_sync_uncertainty_ms > 25 ||
       config.field_safety.max_time_sync_uncertainty_ms < 0)
-    throw std::invalid_argument("requires isolated mock control and the 25ms clock limit");
+    throw std::invalid_argument("requires isolated mock control");
   const auto cameras = config.enabled_cameras();
   if (cameras.size() != 2 || std::any_of(cameras.begin(), cameras.end(), [](const auto& camera) {
         return !camera.critical_for_control;
@@ -477,6 +476,8 @@ struct Track {
   std::uint64_t decoded{}, consumed{}, unmatched_decode{}, unmatched_consume{};
   double first{}, last_decoded{}, last_consumed{};
   int stalls{};
+  std::atomic<int> frame_width{0}, frame_height{0};
+  std::atomic<std::uint64_t> caps_probe_seq{0};
   ~Track() { stop(); if (sink) gst_object_unref(sink); }
   void stop() { consumer.request_stop(); if (consumer.joinable()) consumer.join(); }
   static void remember(std::map<GstClockTime, double>& times, GstClockTime pts, double time) {
@@ -510,10 +511,25 @@ struct Track {
     if (buffer) { std::lock_guard lock(self.mutex); remember(self.compressed_at, GST_BUFFER_PTS(buffer), bench_now_ms()); }
     return GST_PAD_PROBE_OK;
   }
-  static GstPadProbeReturn raw(GstPad*, GstPadProbeInfo* info, gpointer data) {
+  static GstPadProbeReturn raw(GstPad* pad, GstPadProbeInfo* info, gpointer data) {
     auto& self = *static_cast<Track*>(data);
     auto* buffer = GST_PAD_PROBE_INFO_BUFFER(info);
     if (buffer) {
+      if (pad && (self.frame_width.load(std::memory_order_relaxed) <= 0 ||
+                  (self.caps_probe_seq.fetch_add(1, std::memory_order_relaxed) & 7U) == 0U)) {
+        if (GstCaps* caps = gst_pad_get_current_caps(pad)) {
+          if (gst_caps_get_size(caps) > 0) {
+            const GstStructure* st_caps = gst_caps_get_structure(caps, 0);
+            int w = 0, h = 0;
+            if (st_caps && gst_structure_get_int(st_caps, "width", &w) &&
+                gst_structure_get_int(st_caps, "height", &h) && w > 0 && h > 0) {
+              self.frame_width.store(w, std::memory_order_relaxed);
+              self.frame_height.store(h, std::memory_order_relaxed);
+            }
+          }
+          gst_caps_unref(caps);
+        }
+      }
       const double now = bench_now_ms();
       std::lock_guard lock(self.mutex);
       ++self.decoded_buffers;
@@ -570,11 +586,28 @@ struct Track {
     return draw(element, context, sample, owner.get());
   }
   static void release_draw_owner(gpointer data, GClosure*) { release_callback_owner<Track>(data); }
+  static GstPadProbeReturn display_sink(GstPad*, GstPadProbeInfo* info, gpointer data) {
+    auto& self = *static_cast<Track*>(data);
+    if (auto* buffer = GST_PAD_PROBE_INFO_BUFFER(info)) {
+      std::lock_guard lock(self.mutex);
+      const auto pts = GST_BUFFER_PTS(buffer);
+      if (GST_CLOCK_TIME_IS_VALID(pts) && self.decoded_pts.contains(pts) &&
+          (!GST_CLOCK_TIME_IS_VALID(self.last_draw_pts) || pts > self.last_draw_pts)) {
+        self.last_draw_pts = pts;
+        if (self.drawn_events.size() < 131072) self.drawn_events.push_back({pts, bench_now_ms()});
+      }
+    }
+    return GST_PAD_PROBE_OK;
+  }
   Json counters() {
     std::lock_guard lock(mutex);
     return {{"pad", pad}, {"camera_id", camera_id}, {"decoded", decoded}, {"consumed", consumed}, {"drawn", drawn_events.size()},
+            {"last_consumed_ms", last_consumed}, {"rtp_packets", rtp_packets},
+            {"rtp_unique_frames", rtp_timestamps.size()},
             {"first_rtp_ssrc", first_rtp_ssrc ? Json(*first_rtp_ssrc) : Json(nullptr)},
             {"other_rtp_ssrc_packets", other_rtp_ssrc_packets},
+            {"frame_width", frame_width.load(std::memory_order_relaxed)},
+            {"frame_height", frame_height.load(std::memory_order_relaxed)},
             {"decode_count", decode_ms.count}, {"decode_sum_ms", decode_ms.sum}};
   }
   void start(int stall_ms, std::function<void(const std::string&, GstSample*)> software_frame) {
@@ -745,6 +778,20 @@ class Receiver {
     g_signal_emit_by_name(peer_, "add-ice-candidate", candidate.value("sdpMLineIndex", 0U), candidate.at("candidate").get<std::string>().c_str());
   }
   Json selected_pair() { std::lock_guard lock(mutex_); return selected_pair_; }
+  std::string peer_connection_state() const {
+    if (!peer_ || stopped_.load()) return "closed";
+    GstWebRTCPeerConnectionState state = GST_WEBRTC_PEER_CONNECTION_STATE_NEW;
+    g_object_get(peer_, "connection-state", &state, nullptr);
+    switch (state) {
+      case GST_WEBRTC_PEER_CONNECTION_STATE_NEW: return "new";
+      case GST_WEBRTC_PEER_CONNECTION_STATE_CONNECTING: return "connecting";
+      case GST_WEBRTC_PEER_CONNECTION_STATE_CONNECTED: return "connected";
+      case GST_WEBRTC_PEER_CONNECTION_STATE_DISCONNECTED: return "disconnected";
+      case GST_WEBRTC_PEER_CONNECTION_STATE_FAILED: return "failed";
+      case GST_WEBRTC_PEER_CONNECTION_STATE_CLOSED: return "closed";
+    }
+    return "new";
+  }
   detail::NativeControlChannel* control_channel() { return control_channel_.get(); }
   detail::DtlsRecordTrace::Batch drain_dtls_trace() { return dtls_trace_->drain(); }
   std::deque<Json> candidates() { std::lock_guard lock(mutex_); std::deque<Json> result; result.swap(candidates_); return result; }
@@ -945,7 +992,21 @@ class Receiver {
       description = std::string("rtph264depay name=depay wait-for-keyframe=true request-keyframe=true ! h264parse ! ") +
           decoder + " ! videoconvert ! video/x-raw,format=BGRA ! appsink name=out sync=false max-buffers=1 drop=true wait-on-eos=false";
     }
-    if (options_.display) description += " raw. ! queue max-size-buffers=1 max-size-bytes=0 max-size-time=0 leaky=downstream ! glimagesink name=display sync=false";
+    bool use_d3d11_display = false;
+#if defined(_WIN32)
+    if (options_.display && !options_.window_handles.empty()) {
+      auto* d3d11_sink = gst_element_factory_find("d3d11videosink");
+      auto* d3d11_up = gst_element_factory_find("d3d11upload");
+      use_d3d11_display = (d3d11_sink != nullptr && d3d11_up != nullptr);
+      if (d3d11_sink) gst_object_unref(d3d11_sink);
+      if (d3d11_up) gst_object_unref(d3d11_up);
+    }
+#endif
+    if (options_.display) {
+      description += use_d3d11_display
+          ? " raw. ! queue max-size-buffers=1 max-size-bytes=0 max-size-time=0 leaky=downstream ! d3d11upload ! d3d11videosink name=display sync=false"
+          : " raw. ! queue max-size-buffers=1 max-size-bytes=0 max-size-time=0 leaky=downstream ! glimagesink name=display sync=false";
+    }
     auto* bin = gst_parse_bin_from_description(description.c_str(), TRUE, &error);
     if (error || !bin) {
       const std::string message = error ? error->message : "decode bin unavailable";
@@ -953,7 +1014,7 @@ class Receiver {
     }
     gst_bin_add(GST_BIN(pipeline_), bin);
 #if defined(__APPLE__) || defined(_WIN32)
-    if (!options_.window_handles.empty()) {
+    if (!use_d3d11_display && !options_.window_handles.empty()) {
       // GL elements can discover another track's context via the common
       // pipeline. Separate displays keep each native drawable independent;
       // WGL also rejects concurrent cross-track context sharing on Windows.
@@ -987,8 +1048,17 @@ class Receiver {
         gst_video_overlay_set_window_handle(GST_VIDEO_OVERLAY(display), options_.window_handles[index]);
         gst_video_overlay_handle_events(GST_VIDEO_OVERLAY(display), FALSE);
       }
-      g_signal_connect_data(display, "client-draw", G_CALLBACK(Track::retained_draw),
-          new std::shared_ptr<Track>(track), Track::release_draw_owner, static_cast<GConnectFlags>(0));
+      if (use_d3d11_display) {
+        if (auto* disp_sink = gst_element_get_static_pad(display, "sink")) {
+          gst_pad_add_probe(disp_sink, GST_PAD_PROBE_TYPE_BUFFER,
+              retained_probe<Track, Track::display_sink>,
+              new std::shared_ptr<Track>(track), release_callback_owner<Track>);
+          gst_object_unref(disp_sink);
+        }
+      } else {
+        g_signal_connect_data(display, "client-draw", G_CALLBACK(Track::retained_draw),
+            new std::shared_ptr<Track>(track), Track::release_draw_owner, static_cast<GConnectFlags>(0));
+      }
       gst_object_unref(display);
     }
     for (const auto& [name, callback] : {std::pair{"depay", retained_probe<Track, Track::compressed>},

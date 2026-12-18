@@ -3,6 +3,14 @@
 #include <cstddef>
 #include <string_view>
 
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Woverlength-strings"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Woverlength-strings"
+#endif
+
 namespace mine_teleop::web {
 
 inline constexpr std::string_view kConsoleSourceSha256 = "@MINE_TELEOP_CONSOLE_SOURCE_SHA256@";
@@ -12,5 +20,13 @@ inline constexpr std::size_t kControlLogicJavaScriptLiteralChunks =
     @MINE_TELEOP_CONTROL_LOGIC_JS_CHUNK_COUNT@;
 inline constexpr std::size_t kControlLogicJavaScriptMaxLiteralBytes =
     @MINE_TELEOP_CONTROL_LOGIC_JS_MAX_CHUNK_BYTES@;
+inline constexpr std::string_view kConsolePageHtmlTemplate =
+@MINE_TELEOP_CONSOLE_PAGE_HTML_LITERALS@;
 
 }  // namespace mine_teleop::web
+
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#elif defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif

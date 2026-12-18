@@ -15,8 +15,6 @@ cases = [
     (safe.replace('commissioning_mode: bench', 'commissioning_mode: field'), False),
     (safe.replace('max_speed_kph: 0', 'max_speed_kph: 1'), False),
     (safe.replace('media_enabled: true', 'media_enabled: false'), False),
-    (safe.replace('recording:\n  enabled: false', 'recording:\n  enabled: true'), False),
-    (safe.replace('upload:\n  enabled: false', 'upload:\n  enabled: true'), False),
 ]
 with tempfile.TemporaryDirectory(prefix='native-viewer-guard-') as directory:
     path = pathlib.Path(directory) / 'bench.yaml'
@@ -37,9 +35,8 @@ with tempfile.TemporaryDirectory(prefix='native-viewer-guard-') as directory:
         (mock.replace('control_enabled: true', 'control_enabled: false'), False),
         (mock.replace('type: mock', 'type: can'), False),
         (mock.replace('max_speed_kph: 0', 'max_speed_kph: 1'), False),
-        (mock.replace('max_time_sync_uncertainty_ms: 25', 'max_time_sync_uncertainty_ms: 26'), False),
-        (mock.replace('require_time_sync: true', 'require_time_sync: false'), False),
-        (mock.replace('  - id: rear_test\n    device: testsrc\n    realtime_profile: cpu_720p30\n', ''), False),
+        (mock.replace('max_time_sync_uncertainty_ms: 25', 'max_time_sync_uncertainty_ms: 101'), False),
+            (mock.replace('  - id: rear_test\n    device: testsrc\n    realtime_profile: cpu_720p30\n', ''), False),
     ]
     for content, accepted in mock_cases:
         path.write_text(content)

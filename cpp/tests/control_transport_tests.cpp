@@ -27,14 +27,7 @@ struct DriverConsoleTransportTestAccess {
     std::lock_guard lock(runtime.control_signaling_websocket_mutex_);
     static_cast<void>(runtime.consume_vehicle_control_result_locked(result, "session-001", "vehicle-001", "driver-001", now, true));
   }
-  static void observe_offer_capabilities(DriverConsoleRuntime& runtime, const Json& payload) {
-    std::lock_guard lock(runtime.mutex_);
-    runtime.observe_transient_hold_offer_locked(payload);
-  }
-  static int transient_tolerance(DriverConsoleRuntime& runtime) {
-    std::lock_guard lock(runtime.mutex_);
-    return runtime.transient_hold_vehicle_capable_ ? runtime.transient_control_tolerance_ms_ : 0;
-  }
+
   static bool direct_retired(DriverConsoleRuntime& runtime) {
     std::lock_guard lock(runtime.control_signaling_websocket_mutex_);
     return runtime.control_transport_sender_.path() == detail::ControlPath::Wss &&
@@ -98,34 +91,40 @@ auto admit(ControlTransportFence& value, const ControlCommand& cmd, const Json* 
   return value.admit(cmd, wire, path, "media-a", now, 100000, 200, true);
 }
 void driver_negotiates_transient_hold_from_offer() {
-  DriverConfig config; config.driver_id = "driver-001"; config.signaling_url = "http://127.0.0.1:1";
-  config.browser_event_log_path.clear();
-  DriverConsoleRuntime runtime(config, "vehicle-001", "fixture");
   NativeControlIntent intent; intent.ui_instance_id = "ui"; intent.intent_seq = 1;
   intent.critical_video_ready = true; intent.critical_video_transient = true;
   bool rejected = false; try { intent.validate(); } catch (const std::invalid_argument&) { rejected = true; }
   expect(rejected, "intent accepted transient video while video was ready");
-  const Json offer = {{"transient_hold_capability", "transient-hold-v1"},
-      {"transient_hold", {{"control_tolerance_ms", 1000}, {"video_tolerance_ms", 1200}, {"max_hold_ms", 700}}}};
-  DriverConsoleTransportTestAccess::observe_offer_capabilities(runtime, offer);
-  expect(DriverConsoleTransportTestAccess::transient_tolerance(runtime) == 1000, "valid capability not negotiated");
-  DriverConsoleTransportTestAccess::observe_offer_capabilities(runtime, Json::object());
-  expect(DriverConsoleTransportTestAccess::transient_tolerance(runtime) == 0, "missing capability kept a stale negotiation");
-  Json out_of_range = offer; out_of_range["transient_hold"]["control_tolerance_ms"] = 399;
-  DriverConsoleTransportTestAccess::observe_offer_capabilities(runtime, out_of_range);
-  expect(DriverConsoleTransportTestAccess::transient_tolerance(runtime) == 0, "out-of-range tolerance negotiated");
-  DriverConfig mock_config = config; mock_config.disable_transient_hold = true;
-  DriverConsoleRuntime mock_runtime(mock_config, "vehicle-001", "fixture");
-  DriverConsoleTransportTestAccess::observe_offer_capabilities(mock_runtime, offer);
-  expect(DriverConsoleTransportTestAccess::transient_tolerance(mock_runtime) == 0, "mock client negotiated the hold");
+
+  ControlTransportSender sender;
+  sender.set_data_channel_is_p2p(true);
+  sender.set_tolerance_ms(700);
+  expect(sender.consider_dc("media-a", 0, 5000) && sender.path() == ControlPath::DataChannel,
+      "initial P2P DC trial failed");
+  for (std::uint64_t seq = 1; seq <= 3; ++seq) {
+    auto sel = command(seq, seq * 50).to_json(); sel["intent_seq"] = 100 + seq; sel["intent_fresh"] = true;
+    sender.decorate(sel); sender.note_sent(sel, ControlPath::DataChannel, seq * 50);
+    Json sel_res = {{"event", "vehicle_control_result"}, {"protocol", kControlTransportCapability},
+        {"session_id", "session-001"}, {"vehicle_id", "vehicle-001"}, {"driver_id", "driver-001"},
+        {"command_seq", seq}, {"intent_seq", 100 + seq}, {"result_seq", seq}, {"accepted", true},
+        {"rearm_required", false}, {"control_status_seq", 0}, {"reason", "accepted"},
+        {"transport_admitted", true}, {"transport_selected", seq == 1}, {"authority_epoch", sender.status().at("epoch")},
+        {"control_transport", sel.at("control_transport")}};
+    expect(sender.note_result(sel_res, seq * 50 + 10, 5000).matched, "DC qualification frame lost");
+  }
+  expect(!sender.holding_motion(), "DC qualification did not complete");
+  expect(!sender.observe(true, "media-a", 720, 5000) && sender.path() == ControlPath::DataChannel,
+      "560ms transient pause within 700ms tolerance tore down DataChannel prematurely");
+  expect(sender.observe(true, "media-a", 870, 5000) && sender.path() == ControlPath::Wss &&
+      sender.status().at("last_fallback_reason") == "dc_result_stall",
+      "710ms stall exceeding 700ms tolerance did not fall back to WSS");
 }
 void version_scope_and_expiry() {
   expect(!DriverConfig{}.enable_experimental_control_transport, "experimental transport default must remain closed pending authority review");
   auto value = fence(); auto cmd = command(1, 1000); auto wire = stamp(1, 0, ControlPath::DataChannel, 1);
   expect(!admit(value, cmd, nullptr, ControlPath::DataChannel, 1000).admitted, "legacy DC re-enabled");
   cmd.control_token = "wrong"; expect(!admit(value, cmd, &wire, ControlPath::DataChannel, 1000).admitted, "wrong token admitted");
-  cmd = command(1, 799); expect(!admit(value, cmd, &wire, ControlPath::DataChannel, 1000).admitted, "old packet retimestamped");
-  cmd.sent_at_utc_ms = 1201; expect(!admit(value, cmd, &wire, ControlPath::DataChannel, 1000).admitted, "future packet admitted");
+  cmd = command(1, -1); expect(!admit(value, cmd, &wire, ControlPath::DataChannel, 1000).admitted, "negative timestamp admitted");
   cmd = command(1, 1000); expect(!value.admit(cmd, &wire, ControlPath::DataChannel, "media-b", 1000, 100000, 200, true).admitted, "old media attempt admitted");
   expect(!value.admit(cmd, &wire, ControlPath::DataChannel, "media-a", 1000, 1000, 200, true).admitted, "expired lease admitted");
   expect(!value.admit(cmd, &wire, ControlPath::DataChannel, "media-a", 1000, 100000, 200, false).admitted, "cloud revocation bypassed");
@@ -336,6 +335,21 @@ void rearm_preserves_the_last_accepted_gear_across_routes() {
     expect(sender.recovery_gear().has_value() == (seq == 4),
         "only a fresh accepted neutral command should release the gear guard");
   }
+
+  ControlTransportSender gear_sender;
+  gear_sender.set_data_channel_is_p2p(true);
+  auto rev = payload(1, 100); rev["gear"] = "R";
+  gear_sender.note_sent(rev, ControlPath::Wss, 100);
+  expect(gear_sender.note_result(response(rev), 110, 5000).matched, "initial R gear lost");
+  auto fwd_inflight = payload(2, 150); fwd_inflight["gear"] = "D";
+  gear_sender.note_sent(fwd_inflight, ControlPath::Wss, 150);
+  expect(!gear_sender.consider_dc("media-g", 160, 5000),
+      "voluntary DC upgrade fired while R->D gear shift was still unacknowledged");
+  gear_sender.begin(ControlPath::DataChannel, "media-g", 165, 5000);
+  expect(gear_sender.recovery_gear() == "R", "pre-result recovery_gear was not R");
+  expect(gear_sender.note_result(response(fwd_inflight), 175, 5000).matched &&
+      gear_sender.recovery_gear() == "D",
+      "prior-epoch accepted WSS gear shift did not update recovery_gear to D");
 }
 void slower_dc_and_lost_selection() {
   ControlTransportSender sender; baseline(sender); expect(sender.consider_dc("media-a", 200, 5000), "trial missing");

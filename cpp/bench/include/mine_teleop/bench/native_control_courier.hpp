@@ -23,6 +23,7 @@ class NativeControlCourier {
     std::function<Json(const Json&)> bridge;
     std::function<bool(const std::string&)> send;
     std::function<void(const Json&)> status;
+    std::function<void(const Json&)> verified_status{};
   };
   explicit NativeControlCourier(NativeCourierScope scope)
       : scope_(std::move(scope)), publication_(scope_) {}
@@ -66,10 +67,10 @@ class NativeControlCourier {
             !safe_positive(transport, "epoch")) continue;
         auto found = statuses_.find(kind);
         if (found == statuses_.end() ||
-            transport.at("epoch").get<std::uint64_t>() > found->second.at("feedback_transport").at("epoch").get<std::uint64_t>() ||
-            (transport.at("epoch") == found->second.at("feedback_transport").at("epoch") &&
-             status.at("control_status_seq").get<std::uint64_t>() > found->second.at("status").at("control_status_seq").get<std::uint64_t>()))
-          statuses_[kind] = std::move(value);
+            transport.at("epoch").get<std::uint64_t>() > found->second.parsed.at("feedback_transport").at("epoch").get<std::uint64_t>() ||
+            (transport.at("epoch") == found->second.parsed.at("feedback_transport").at("epoch") &&
+             status.at("control_status_seq").get<std::uint64_t>() > found->second.parsed.at("status").at("control_status_seq").get<std::uint64_t>()))
+          statuses_[kind] = StatusWire{std::move(value), std::move(*bytes)};
       }
     }
     const auto started = std::chrono::steady_clock::now();
@@ -83,7 +84,12 @@ class NativeControlCourier {
     if (!results_.empty()) request["vehicle_result"] = results_.front();
     if (!statuses_.empty()) {
       request["vehicle_statuses"] = Json::array();
-      for (const auto& [kind, status] : statuses_) { (void)kind; request["vehicle_statuses"].push_back(status); }
+      request["vehicle_statuses_raw"] = Json::array();
+      for (const auto& [kind, entry] : statuses_) {
+        (void)kind;
+        request["vehicle_statuses"].push_back(entry.parsed);
+        request["vehicle_statuses_raw"].push_back(entry.raw);
+      }
     }
     const auto response = io.bridge(request);
     if (!response.is_object() || response.value("protocol", "") != kControlTransportCapability) {
@@ -91,8 +97,25 @@ class NativeControlCourier {
     }
     if (!results_.empty()) results_.pop_front();
     statuses_.clear();
-    if (io.status && response.contains("statuses") && response.at("statuses").is_array())
-      for (const auto& status : response.at("statuses")) io.status(status);
+    const auto& verified_cb = io.verified_status ? io.verified_status : io.status;
+    if (verified_cb && response.contains("statuses") && response.at("statuses").is_array()) {
+      const auto fb = response.value("feedback_transport", Json::object());
+      const bool fb_enabled = fb.is_object() && fb.value("enabled", false) == true;
+      for (const auto& status : response.at("statuses")) {
+        if (fb_enabled) {
+          if (!status.is_object() || !status.contains("feedback_transport") || !status.at("feedback_transport").is_object()) continue;
+          const auto& st = status.at("feedback_transport");
+          if (st.value("protocol", "") != "native-feedback-transport-v1" ||
+              st.value("epoch", std::uint64_t{0}) != fb.value("epoch", std::uint64_t{0}) ||
+              st.value("authority_epoch", std::uint64_t{0}) != fb.value("authority_epoch", std::uint64_t{0}) ||
+              st.value("authority_issuer", "") != fb.value("authority_issuer", "") ||
+              st.value("media_attempt", "") != fb.value("media_attempt", "") ||
+              st.value("path", "") != fb.value("path", "") ||
+              st.value("status_floor", std::uint64_t{0}) != fb.value("status_floor", std::uint64_t{0})) continue;
+        }
+        verified_cb(status);
+      }
+    }
     const bool still_direct = direct && io.direct_udp();
     const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - started).count();
@@ -111,10 +134,14 @@ class NativeControlCourier {
       return value > 0 && value <= 9007199254740991LL;
     } catch (const Json::exception&) { return false; }
   }
+  struct StatusWire {
+    Json parsed;
+    std::string raw;
+  };
   const NativeCourierScope scope_;
   NativeControlPublication publication_;
   std::deque<Json> results_;
-  std::map<std::string, Json> statuses_;
+  std::map<std::string, StatusWire> statuses_;
   bool retired_{};
 };
 }  // namespace mine_teleop::detail

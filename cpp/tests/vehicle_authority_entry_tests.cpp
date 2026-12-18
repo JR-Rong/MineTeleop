@@ -29,7 +29,7 @@ struct Entry {
     direct_authority.configure("issuer", "vehicle-001", "d", "s", 1, 600);
     direct_authority.begin_request("n", 0);
     const DirectAuthorityGrant grant{"issuer", "vehicle-001", "d", "s", "n", 1, 1, 1, 1000, 1600, 600};
-    expect(direct_authority.accept_authenticated_cloud(grant.json(), 0, 1000, 0), "fixture grant failed");
+    expect(direct_authority.accept_authenticated_cloud(grant.json(), 0), "fixture grant failed");
     native_control_websocket_authority_scope = {{"protocol", kDirectAuthorityCapability}, {"issuer", "issuer"},
         {"vehicle_id", "vehicle-001"}, {"driver_id", "d"}, {"session_id", "s"}, {"connection_generation", 1}, {"authority_epoch", 1}};
     ControlCommand command; command.vehicle_id = "vehicle-001"; command.driver_id = "d"; command.session_id = "s";
@@ -70,7 +70,7 @@ void duplicate_denial_is_terminal_and_idempotent() {
   value.handle_native_control_websocket_envelope(socket, notice);
   expect(value.direct_authority.rearm_revision() == revision && value.invalidations == 1, "duplicate revocation retriggered a recovery boundary");
   const DirectAuthorityGrant delayed{"issuer", "vehicle-001", "d", "s", "pending-before-revoke", 1, 1, 2, 1050, 1650, 600};
-  expect(!value.direct_authority.accept_authenticated_cloud(delayed.json(), 101, 1101, 0) && !value.direct_authority.renewal_due(102),
+  expect(!value.direct_authority.accept_authenticated_cloud(delayed.json(), 101) && !value.direct_authority.renewal_due(102),
       "in-flight renewal reopened explicit revoked authority");
 }
 void stale_identity_epoch_and_legacy_connection_are_fenced() {
@@ -84,7 +84,7 @@ void stale_identity_epoch_and_legacy_connection_are_fenced() {
   Entry newer; WebSocketClient old_socket; const auto old_scope = newer.native_control_websocket_authority_scope;
   newer.direct_authority.begin_request("new-epoch", 50);
   const DirectAuthorityGrant grant{"issuer", "vehicle-001", "d", "s", "new-epoch", 1, 2, 2, 1050, 1650, 600};
-  expect(newer.direct_authority.accept_authenticated_cloud(grant.json(), 60, 1060, 0), "new epoch fixture failed");
+  expect(newer.direct_authority.accept_authenticated_cloud(grant.json(), 60), "new epoch fixture failed");
   newer.handle_native_control_websocket_envelope(old_socket, {{"event", "signaling_authority_lost"}, {"authority_scope", old_scope}});
   expect(newer.direct_authority.valid(100), "retired explicit epoch revoked a newer accepted epoch");
   Entry value; WebSocketClient socket;

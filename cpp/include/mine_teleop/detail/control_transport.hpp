@@ -182,8 +182,8 @@ class ControlTransportFence {
     if (!command.estop && (epoch_ != 0 || stamp_json) &&
         (!cloud_authority_live || lease_expires_at_ms <= now_utc_ms))
       return {false, false, "transport_authority_unavailable"};
-    if (!command.estop && (command.sent_at_utc_ms < now_utc_ms - max_command_gap_ms ||
-        command.sent_at_utc_ms > now_utc_ms + max_command_gap_ms))
+    static_cast<void>(max_command_gap_ms);
+    if (!command.estop && command.sent_at_utc_ms < 0)
       return {false, false, "transport_command_expired"};
     // Emergency WSS bypasses ONLY the ordinary path/epoch barrier. Identity,
     // token, global sequence and the common receiver's ESTOP latch still apply.

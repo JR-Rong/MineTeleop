@@ -1,11 +1,10 @@
 #pragma once
 
+#include <algorithm>
 #include <chrono>
-#include <limits>
-#include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
-#include <span>
 
 namespace mine_teleop::detail {
 
@@ -20,6 +19,7 @@ struct CaptureSteadyTime {
   std::chrono::steady_clock::time_point value;
   bool used_device_timestamp{false};
 };
+
 inline CaptureSteadyTime select_capture_steady_time(
     std::chrono::steady_clock::time_point read_started,
     std::chrono::steady_clock::time_point read_finished,
@@ -34,141 +34,63 @@ inline CaptureSteadyTime select_capture_steady_time(
   return {read_started, false};
 }
 
-enum class AccessUnitCodec { H264, H265 };
-
-struct AccessUnitInfo {
-  bool valid{false};
-  bool picture{false};
-  bool idr{false};
-  bool parameter_sets{false};
+struct CalibratedDeviceTimestamp {
+  std::int64_t steady_us{0};
+  std::int64_t offset_us{0};
+  bool offset_applied{false};
 };
 
-// The production parser provides byte-stream, AU-aligned buffers. A non-delta
-// GstBuffer is insufficient: H.265 CRA pictures can retain leading references.
-// Resuming a discarded reference chain requires an IDR with its codec headers.
-inline AccessUnitInfo inspect_access_unit(
-    AccessUnitCodec codec, std::span<const std::uint8_t> bytes) {
-  AccessUnitInfo result;
-  unsigned parameter_sets = 0;
-  bool non_idr_picture = false;
-  std::size_t offset = 0;
-  const auto start_code = [&](std::size_t at) -> std::size_t {
-    if (at + 3 <= bytes.size() && bytes[at] == 0 && bytes[at + 1] == 0) {
-      if (bytes[at + 2] == 1) return 3;
-      if (at + 4 <= bytes.size() && bytes[at + 2] == 0 && bytes[at + 3] == 1) return 4;
-    }
-    return 0;
+// Some V4L2 drivers (such as NVIDIA Jetson Tegra VI5 / RTCPU) advertise
+// V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC while stamping buffers in an uncalibrated
+// hardware TSC / CLOCK_MONOTONIC_RAW domain that lags or leads CLOCK_MONOTONIC
+// by seconds and drifts under NTP slew. Re-anchor the offset only when:
+//   (1) the timestamp is physically impossible in CLOCK_MONOTONIC (earlier than
+//       VIDIOC_STREAMON or later than VIDIOC_DQBUF completion), or
+//   (2) non-blocking poll() proved the V4L2 capture queue was empty before
+//       blocking, yet the timestamp predates poll entry by more than the
+//       bounded sensor exposure/readout window.
+// When buffers were already queued before poll(), plausible past timestamps are
+// preserved verbatim so stalled V4L2 ring buffers are never relabelled fresh.
+inline CalibratedDeviceTimestamp calibrate_device_monotonic_timestamp_us(
+    std::int64_t device_timestamp_us,
+    std::chrono::steady_clock::time_point streamon_at,
+    std::chrono::steady_clock::time_point poll_started_at,
+    std::chrono::steady_clock::time_point dqbuf_finished_at,
+    bool queued_before_poll,
+    int nominal_fps,
+    std::int64_t current_offset_us,
+    bool offset_active) {
+  const auto to_us = [](std::chrono::steady_clock::time_point tp) {
+    return std::chrono::duration_cast<std::chrono::microseconds>(tp.time_since_epoch()).count();
   };
-  while (offset < bytes.size()) {
-    const auto prefix = start_code(offset);
-    if (prefix == 0) return {};
-    const auto begin = offset + prefix;
-    auto end = begin;
-    while (end < bytes.size() && start_code(end) == 0) ++end;
-    if (begin == end || (bytes[begin] & 0x80) != 0) return {};
-    if (codec == AccessUnitCodec::H264) {
-      const auto type = bytes[begin] & 0x1f;
-      if (type == 0 || type >= 24) return {};
-      if (type >= 1 && type <= 5) {
-        result.picture = true;
-        result.idr = result.idr || type == 5;
-        non_idr_picture = non_idr_picture || type != 5;
-      }
-      if (type == 7) parameter_sets |= 1;
-      if (type == 8) parameter_sets |= 2;
-    } else {
-      if (end - begin < 2 || (bytes[begin + 1] & 7) == 0) return {};
-      const auto type = (bytes[begin] >> 1) & 0x3f;
-      if (type <= 31) {
-        result.picture = true;
-        result.idr = result.idr || type == 19 || type == 20;
-        non_idr_picture = non_idr_picture || (type != 19 && type != 20);
-      }
-      if (type == 32) parameter_sets |= 1;
-      if (type == 33) parameter_sets |= 2;
-      if (type == 34) parameter_sets |= 4;
+  const auto streamon_us = to_us(streamon_at);
+  const auto poll_us = to_us(poll_started_at);
+  const auto done_us = std::max(streamon_us, to_us(dqbuf_finished_at));
+  const std::int64_t fps = std::max(1, nominal_fps);
+  const std::int64_t frame_period_us = 1000000LL / fps;
+  const std::int64_t max_in_flight_us = std::max<std::int64_t>(100000LL, 2LL * frame_period_us);
+
+  const auto add_checked = [](std::int64_t a, std::int64_t b) -> std::optional<std::int64_t> {
+    if ((b > 0 && a > std::numeric_limits<std::int64_t>::max() - b) ||
+        (b < 0 && a < std::numeric_limits<std::int64_t>::min() - b)) {
+      return std::nullopt;
     }
-    offset = end;
+    return a + b;
+  };
+
+  const std::int64_t active_offset = offset_active ? current_offset_us : 0;
+  const auto adjusted = add_checked(device_timestamp_us, active_offset);
+  const bool impossible_on_monotonic =
+      !adjusted || *adjusted < streamon_us || *adjusted > done_us;
+  const bool unqueued_clock_drift =
+      !queued_before_poll && adjusted && (*adjusted < poll_us - max_in_flight_us);
+
+  if (impossible_on_monotonic || unqueued_clock_drift) {
+    const std::int64_t anchor_us = std::max(streamon_us, done_us - frame_period_us);
+    const std::int64_t new_offset_us = anchor_us - device_timestamp_us;
+    return {anchor_us, new_offset_us, new_offset_us != 0};
   }
-  result.valid = !bytes.empty();
-  result.idr = result.idr && !non_idr_picture;
-  result.parameter_sets = parameter_sets == (codec == AccessUnitCodec::H264 ? 3U : 7U);
-  return result;
+  return {*adjusted, active_offset, offset_active};
 }
-
-// Picture identity comes from segment-normalized capture PTS, not a polling
-// tick. Only a strictly newer known picture can change this category's count.
-class MediaSampleAnomalies {
- public:
-  [[nodiscard]] bool observe(std::optional<std::uint64_t> id, bool usable) {
-    if (!id || (last_id_ && *id <= *last_id_)) return false;
-    last_id_ = id;
-    if (usable) consecutive_ = 0;
-    else {
-      ++bad_sample_revision_;
-      if (consecutive_ < 3 && ++consecutive_ == 3) ++brake_sample_revision_;
-    }
-    return true;
-  }
-  [[nodiscard]] std::optional<std::uint64_t> last_id() const { return last_id_; }
-  [[nodiscard]] unsigned consecutive() const { return consecutive_; }
-  // Recovery readers can miss a complete bad -> good episode between reads.
-  // These revisions preserve that history after a new normal picture clears
-  // the current count; reaching three once produces one brake event.
-  [[nodiscard]] std::uint64_t bad_sample_revision() const { return bad_sample_revision_; }
-  [[nodiscard]] std::uint64_t brake_sample_revision() const { return brake_sample_revision_; }
-  void reset_stream() { last_id_.reset(); } // Does not make an old fault healthy.
- private:
-  std::optional<std::uint64_t> last_id_;
-  unsigned consecutive_{0};
-  std::uint64_t bad_sample_revision_{0};
-  std::uint64_t brake_sample_revision_{0};
-};
-
-enum class FreshnessDropReason { None, Stale, InvalidTimestamp, InvalidAccessUnit, WaitingIdr };
-struct FreshnessDecision {
-  bool forward{false};
-  bool picture{false};
-  bool request_key_unit{false};
-  FreshnessDropReason reason{FreshnessDropReason::None};
-};
-
-class EncodedFreshnessGate {
- public:
-  explicit EncodedFreshnessGate(std::uint64_t max_age_ms) : max_age_ms_(max_age_ms) {}
-
-  [[nodiscard]] FreshnessDecision observe(
-      AccessUnitInfo access_unit, std::optional<std::uint64_t> age_ms) {
-    FreshnessDropReason reason = FreshnessDropReason::None;
-    if (!age_ms) reason = FreshnessDropReason::InvalidTimestamp;
-    else if (*age_ms >= max_age_ms_) reason = FreshnessDropReason::Stale;
-    else if (!access_unit.valid) reason = FreshnessDropReason::InvalidAccessUnit;
-    if (reason != FreshnessDropReason::None) {
-      const bool request = !waiting_idr_ || key_request_pending_;
-      key_request_pending_ = false;
-      waiting_idr_ = true;
-      return {false, access_unit.picture, request, reason};
-    }
-    if (waiting_idr_) {
-      if (!access_unit.idr || !access_unit.parameter_sets) {
-        const bool request = key_request_pending_;
-        key_request_pending_ = false;
-        return {false, access_unit.picture, request, FreshnessDropReason::WaitingIdr};
-      }
-      waiting_idr_ = false;
-      key_request_pending_ = false;
-    }
-    return {true, access_unit.picture, false, FreshnessDropReason::None};
-  }
-
-  void set_max_age_ms(std::uint64_t value) { max_age_ms_ = value; }
-  void reset() { waiting_idr_ = true; key_request_pending_ = true; }
-  [[nodiscard]] bool waiting_idr() const { return waiting_idr_; }
-
- private:
-  std::uint64_t max_age_ms_;
-  bool waiting_idr_{true};
-  bool key_request_pending_{true};
-};
 
 }  // namespace mine_teleop::detail

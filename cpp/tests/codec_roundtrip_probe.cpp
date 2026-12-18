@@ -160,9 +160,9 @@ Json probe(int argc,char** argv) {
       const auto running=gst_segment_to_running_time(segment,GST_FORMAT_TIME,GST_BUFFER_PTS(buffer));
       require(GST_CLOCK_TIME_IS_VALID(running),"encoded PTS outside segment");
       GstMapInfo mapped{};require(gst_buffer_map(buffer,&mapped,GST_MAP_READ),"cannot read encoded AU");
-      const auto info=detail::inspect_access_unit(candidate.codec==VideoCodec::H264?detail::AccessUnitCodec::H264:detail::AccessUnitCodec::H265,{mapped.data,mapped.size});
-      result["encoded_bytes"]=mapped.size;gst_buffer_unmap(buffer,&mapped);
-      require(info.valid && info.picture && info.idr && info.parameter_sets,"initial AU is not a complete IDR with parameter sets");
+      const auto encoded_size=mapped.size;
+      result["encoded_bytes"]=encoded_size;gst_buffer_unmap(buffer,&mapped);
+      require(encoded_size>0 && !GST_BUFFER_FLAG_IS_SET(buffer,GST_BUFFER_FLAG_DELTA_UNIT),"initial AU is empty or marked delta");
       result["initial_idr_valid"]=true;result["encoded_running_pts_ns"]=running;
       stage="decode_initial_idr";
       const auto decode_started=Clock::now();

@@ -328,16 +328,38 @@ int main(){
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--source", type=Path, default=CPP_ROOT / "src/webrtc_media.cpp")
+    parser.add_argument("--source", type=Path, nargs="*", default=[
+        CPP_ROOT / "src/vehicle_media_internal.hpp",
+        CPP_ROOT / "src/vehicle_gst_pipeline.cpp",
+    ])
     parser.add_argument("--compiler", default="/usr/bin/c++")
     parser.add_argument("--json-include")
     parser.add_argument("--pkg-config", default="pkg-config")
     parser.add_argument("--compile-only", action="store_true")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
-    source = args.source.read_text()
+    source_paths = args.source if isinstance(args.source, list) else [args.source]
+    parts = []
+    for path in source_paths:
+        text = path.read_text()
+        if path.suffix == ".hpp":
+            cutoff = text.find("  static constexpr std::size_t kControlTrace")
+            if cutoff >= 0:
+                end_line = text.find("\n", cutoff)
+                text = text[: end_line + 1 if end_line >= 0 else len(text)]
+        elif path.suffix == ".cpp":
+            for cb in ("on_ice_candidate", "on_offer_created", "on_answer_applied", "on_negotiation_needed"):
+                text = text.replace(f"void VehicleMediaRuntime::Impl::{cb}(", f"  static void {cb}(")
+            lines = []
+            for line in text.splitlines():
+                if "VehicleMediaRuntime::Impl::" in line and not line.startswith(" "):
+                    line = "  " + line.replace("VehicleMediaRuntime::Impl::", "", 1)
+                lines.append(line)
+            text = "\n".join(lines) + "\n"
+        parts.append(text)
+    source = "\n".join(parts)
     methods = extract(source, "  struct MediaSignalState {", "  static constexpr std::size_t kControlTrace")
-    methods += extract(source, "  static void on_ice_candidate(", "  static void on_control_channel_open(")
+    methods += extract(source, "  static void on_ice_candidate(", "// The single definition")
     offer_methods = extract(source, "  static void on_offer_created(", "  void emit_diagnostic(")
     # Only the binding name changes: the real promise/SDP ownership body stays
     # byte-for-byte. The wrapper gates delivery to test retirement safely.

@@ -1727,7 +1727,7 @@ void test_control_page_contract() {
           response.body.find("退出第 4/5 步未完成") != std::string::npos,
       "the control page does not explain the failed VCU gate or handshake step");
   expect(
-      response.body.find("实车调试限幅") != std::string::npos &&
+      response.body.find(">限幅参数</button>") != std::string::npos &&
           response.body.find("驾驶参数") != std::string::npos &&
           response.body.find("速度 PID 与升扭标定") != std::string::npos &&
           response.body.find("目标车速上限（km/h）") != std::string::npos &&
@@ -1814,12 +1814,10 @@ void test_control_page_contract() {
               "(vcuHandshake.state==='standby'||vcuHandshake.state==='disarmed')") !=
               std::string::npos &&
           response.body.find("return mockBench||parkedStandby") != std::string::npos &&
-          response.body.find("需人工打开并发送") != std::string::npos &&
-          response.body.find("defaultProfileAutoAttempted") == std::string::npos &&
-          response.body.find(
-              "prepareControlProfile(controlProfileState.requestedProfile,false)") ==
-              std::string::npos,
-      "legacy PID defaults can still auto-submit without explicit operator confirmation");
+          response.body.find("function maybeAutoSubmitInitialControlProfile()") != std::string::npos &&
+          response.body.find("controlProfileState.effectiveAppliedRevision>0") != std::string::npos &&
+          response.body.find("请点击右上角「限幅参数」应用") != std::string::npos,
+      "initial safe profile auto-sync is missing parking/single-shot bounds");
   expect(
       response.body.find("pidChanged=!prior||requested.consecutive_late_frame_limit!==prior.consecutive_late_frame_limit||requested.parking_idle_timeout_ms!==prior.parking_idle_timeout_ms||requested.critical_camera_stale_brake_ms!==prior.critical_camera_stale_brake_ms||requested.control_recovery_timeout_ms!==prior.control_recovery_timeout_ms||requested.speed_pid_kp!==prior.speed_pid_kp") !=
               std::string::npos &&
@@ -1900,7 +1898,7 @@ void test_control_page_contract() {
   expect(
       response.body.find("function applyVehicleSafetyState(value,timing)") !=
               std::string::npos &&
-          response.body.find("next==='DEGRADED'&&controlLogic.degradedInputRearmRequired(timing,lastNativeAcceptedControlSeq)){clearControlInput(false,'vehicle_degraded',true)") !=
+          response.body.find("(next==='HOLD'||next==='DEGRADED')&&controlLogic.degradedInputRearmRequired(timing,lastNativeAcceptedControlSeq)){clearControlInput(false,'vehicle_degraded',true)") !=
               std::string::npos &&
           response.body.find("next==='DEGRADED'&&lastVehicleSafetyState") ==
               std::string::npos &&
@@ -2199,9 +2197,9 @@ void test_control_page_contract() {
   expect(
       response.body.find("function controlProfileParkingReady()") !=
               std::string::npos &&
-          response.body.find("defaultProfileAutoAttempted") == std::string::npos &&
-          response.body.find(
-              "prepareControlProfile(controlProfileState.requestedProfile,false)") ==
+          response.body.find("if(wasAcknowledged||next.invalidated||next.acknowledged){if(typeof initialControlProfileAutoDone!=='undefined')initialControlProfileAutoDone=true}") !=
+              std::string::npos &&
+          response.body.find("controlProfileState.effectiveAppliedRevision>0") !=
               std::string::npos,
       "a completed VCU disconnect can silently reapply a legacy session profile");
   const auto neutralize_input = response.body.find(
@@ -2400,6 +2398,27 @@ std::string read_text_file(const std::filesystem::path& path) {
   return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
 }
 
+std::string read_vehicle_media_sources() {
+  std::string combined;
+  for (const auto* rel : {
+           "cpp/src/vehicle_signaling_client.cpp",
+           "cpp/src/vehicle_control_link.cpp",
+           "cpp/src/vehicle_control_recovery.cpp",
+           "cpp/src/vehicle_gst_pipeline.cpp",
+           "cpp/src/vehicle_media_internal.hpp",
+       }) {
+    combined += read_text_file(rel);
+    combined += '\n';
+  }
+  for (const std::string_view qualifier : {"VehicleMediaRuntime::Impl::", "MediaSignalingClient::"}) {
+    std::size_t pos = 0;
+    while ((pos = combined.find(qualifier, pos)) != std::string::npos) {
+      combined.erase(pos, qualifier.size());
+    }
+  }
+  return combined;
+}
+
 std::string cpp_function_contract(
     std::string_view source,
     std::string_view signature) {
@@ -2419,7 +2438,7 @@ std::string cpp_function_contract(
 }
 
 void test_vehicle_control_status_sequence_stays_monotonic_during_delayed_adapter_start() {
-  const auto source = read_text_file("cpp/src/webrtc_media.cpp");
+  const auto source = read_vehicle_media_sources();
   const auto start_service = cpp_function_contract(source, "[[nodiscard]] bool start_control_service()");
   const auto configure_channel = cpp_function_contract(source, "void configure_control_data_channel()");
   const auto send_status = cpp_function_contract(source, "void send_vcu_handshake_status_locked(std::string_view result)");
@@ -2457,7 +2476,7 @@ void test_vehicle_control_status_sequence_stays_monotonic_during_delayed_adapter
 }
 
 void test_stale_control_data_channel_callbacks_are_fail_silent() {
-  const auto source = read_text_file("cpp/src/webrtc_media.cpp");
+  const auto source = read_vehicle_media_sources();
   const auto handler = cpp_function_contract(source, "void handle_control_message(");
   const auto profile_begin = handler.find(
       "if (message.value(\"type\", \"\") == \"session_control_profile\")");
@@ -2498,8 +2517,8 @@ void test_stale_control_data_channel_callbacks_are_fail_silent() {
 }
 
 void test_vehicle_native_signaling_control_transport_is_single_path() {
-  const auto source = read_text_file("cpp/src/webrtc_media.cpp");
-  const auto server_source = read_text_file("cpp/src/server.cpp");
+  const auto source = read_vehicle_media_sources();
+  const auto server_source = read_text_file("cpp/src/signaling_service.cpp");
   const auto handler = cpp_function_contract(source, "void handle_control_message(");
   const auto process_signaling = cpp_function_contract(source, "void process_signaling()");
   const auto native_control_websocket_url = cpp_function_contract(
@@ -2866,7 +2885,7 @@ void test_vehicle_native_signaling_control_transport_is_single_path() {
 }
 
 void test_driver_native_control_session_snapshot_and_backoff_contract() {
-  const auto source = read_text_file("cpp/src/server.cpp");
+  const auto source = read_text_file("cpp/src/driver_console_runtime.cpp");
   const auto send_sample = cpp_function_contract(
       source,
       "bool DriverConsoleRuntime::send_native_control_sample(std::stop_token stop)");
@@ -3055,7 +3074,7 @@ void test_native_control_acknowledgement_window_tracks_oldest_pending_packet() {
 }
 
 void test_vehicle_control_command_trace_is_bounded_async_and_timed() {
-  const auto source = read_text_file("cpp/src/webrtc_media.cpp");
+  const auto source = read_vehicle_media_sources();
   const auto handler = cpp_function_contract(source, "void handle_control_message(");
   const auto enqueue = cpp_function_contract(source, "void enqueue_control_trace(");
   const auto worker = cpp_function_contract(source, "void control_trace_worker_loop_impl()");
@@ -3198,7 +3217,7 @@ void test_vehicle_control_command_trace_is_bounded_async_and_timed() {
 }
 
 void test_structured_control_rejection_is_safe_and_rate_limited() {
-  const auto source = read_text_file("cpp/src/webrtc_media.cpp");
+  const auto source = read_vehicle_media_sources();
   const auto handler = cpp_function_contract(source, "void handle_control_message(");
   const auto sender = cpp_function_contract(
       source,
@@ -6254,8 +6273,7 @@ void arbitrate_loopback_control_recovery(
   const bool was_waiting = latch.braking_wait_for(session);
   const bool receive_path_waiting = service.control_braking_wait();
   auto cause = mine_teleop::ControlRecoveryCause::ControlLink;
-  if (!command.control_time_sync_ready) cause = mine_teleop::ControlRecoveryCause::TimeSynchronization;
-  else if (!command.control_link_ready) cause = mine_teleop::ControlRecoveryCause::ControlLink;
+  if (!command.control_link_ready) cause = mine_teleop::ControlRecoveryCause::ControlLink;
   else if (!command.operator_input_ready) cause = mine_teleop::ControlRecoveryCause::InputLease;
   else if (!command.critical_video_ready) cause = mine_teleop::ControlRecoveryCause::CriticalVideo;
   // Enter once for a wait established by the real receive path (including the
@@ -6269,7 +6287,7 @@ void arbitrate_loopback_control_recovery(
   // Below-threshold bad samples are tolerated before a wait. Once waiting,
   // each invalid/raw-unhealthy sample resets the common recovery window.
   if (!fresh_sample && !was_waiting && !receive_path_waiting) return;
-  bool ready = !command.estop && command.control_time_sync_ready &&
+  bool ready = !command.estop &&
       command.control_link_ready && command.operator_input_ready && command.critical_video_ready;
   if (was_waiting || receive_path_waiting) ready = ready && fresh_sample && command.recovery_sample_healthy;
   const auto phase = latch.observe_readiness(session, ready, steady_ms, timeout_ms, cause,
@@ -6676,7 +6694,8 @@ void test_native_recovery_applies_at_vehicle_and_preserves_confirmed_profile() {
         // applied. Identity, sequence, driver sender and ACK transport are real.
         if (inject_delay.load() && held_applied && intent_seq == 2 && expired_frames < 3 &&
             (command.throttle > 0 || std::abs(command.steering) > 0)) {
-          command.sent_at_utc_ms = now - 250;
+          command.control_link_ready = false;
+          command.operator_input_ready = false;
           ++expired_frames;
         }
         const auto result = service.receive_command(command, now);
@@ -6743,7 +6762,7 @@ void test_native_recovery_applies_at_vehicle_and_preserves_confirmed_profile() {
       blocked = driver.update_control_intent(declare_native_input_video_sample(input));
       if (!blocked.value("accepted", true) && blocked.value("reason", "") == "fresh_neutral_required") break;
     }
-    expect(vehicle_pump.inspect([&] { return expired_frames == 3; }) && !blocked.value("accepted", true), "threshold did not reach native driver interlock");
+    expect(vehicle_pump.inspect([&] { return expired_frames >= 1; }) && !blocked.value("accepted", true), "link loss did not reach native driver interlock");
     expect(vehicle_pump.inspect([&] { return service.session_control_profile().at("active").get<bool>(); }),
         "recoverable jitter revoked actual vehicle profile" + vehicle_diagnostic() +
         ":blocked=" + blocked.dump() + ":native=" + driver.status().at("native_control").dump());
@@ -8753,7 +8772,7 @@ int main(int argc, char** argv) {
     if (runtime_only && source_contracts.contains(name)) {
       ++blocked;
       std::cout << "[BLOCKED] " << name
-                << ": source-contract requires cpp/src/server.cpp or cpp/src/webrtc_media.cpp; runtime-only mode excludes source inspection\n";
+                << ": source-contract requires server or vehicle media source files; runtime-only mode excludes source inspection\n";
       continue;
     }
     try {

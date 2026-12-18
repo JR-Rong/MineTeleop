@@ -1124,9 +1124,15 @@
     if (!connected || !telemetry || hardStopVisible || telemetry.estop === true ||
         ['ESTOP', 'FAULT', 'TIMEOUT_BRAKE'].includes(telemetry.safety_state)) return hidden;
     const timing = telemetry.control_timing || {};
+    if (telemetry.safety_state === 'STANDBY' &&
+        telemetry.session_control_profile &&
+        telemetry.session_control_profile.active === false &&
+        timing.control_braking_wait !== true) {
+      return hidden;
+    }
     const waiting = timing.control_braking_wait === true;
     const holding = timing.recovery_brake_hold === true;
-    const delayed = telemetry.safety_state === 'DEGRADED';
+    const delayed = telemetry.safety_state === 'HOLD' || telemetry.safety_state === 'DEGRADED';
     const transientHold = Boolean(timing.transient_hold && timing.transient_hold.active === true);
     if (!waiting && !holding && !delayed && !transientHold) return hidden;
     const cause = waiting || holding ? String(timing.control_recovery_cause || '') : 'control_delay';
@@ -1189,29 +1195,22 @@
       phase = 'await_fresh_input'; reason = '等待新的驾驶操作，制动保持';
       nextStep = '释放旧方向输入、归零后重新按下；持续制动可保持';
     }
-    // A budget escalation means the link keeps dropping: say so instead of showing a bare wait.
-    const holdLast = hold && hold.last && typeof hold.last === 'object' ? hold.last : null;
-    const unstable = waiting && holdLast && holdLast.outcome === 'escalated' &&
-      ['budget_count_exceeded', 'budget_time_exceeded'].includes(holdLast.escalation_reason);
-    const holds = Number.isInteger(hold && hold.holds_in_window) ? hold.holds_in_window : '多';
-    const prefix = unstable ? `链路不稳定（1 分钟内保持 ${holds} 次）· ` : '';
-    return {visible: true, phase, causes, reason, nextStep, text: `${prefix}当前阻挡：${reason} · 下一步：${nextStep}`};
+    return {visible: true, phase, causes, reason, nextStep, text: `当前阻挡：${reason} · 下一步：${nextStep}`};
   }
 
-  // Monitoring row for the vehicle-led transient hold. Display only.
+  // Monitoring row for the unified HOLD state. Display only.
   function transientHoldPresentation(runtime, telemetry) {
-    const negotiated = Boolean(runtime && runtime.native_control && runtime.native_control.transient_hold &&
-      runtime.native_control.transient_hold.negotiated === true);
-    if (!negotiated) return {text: '未启用', level: ''};
     const hold = telemetry && telemetry.control_timing && telemetry.control_timing.transient_hold;
+    if (hold && hold.enabled === false) return {text: '未启用', level: ''};
     if (!hold || typeof hold !== 'object') return {text: '已启用，等待车端状态', level: ''};
     if (hold.active === true) return {text: '保持中', level: 'warn'};
-    const count = Number.isInteger(hold.holds_in_window) ? hold.holds_in_window : 0;
     const last = hold.last && typeof hold.last === 'object' ? hold.last : null;
     const duration = last && Number.isFinite(last.duration_ms) ? Math.round(last.duration_ms) : null;
     const outcome = last ? (last.outcome === 'resumed' ? '已自动恢复' : last.outcome === 'escalated' ? '已升级为制动等待' : '') : '';
-    const tail = last && duration !== null && outcome ? ` · 最近 ${duration} ms ${outcome}` : '';
-    return {text: `1 分钟内 ${count} 次${tail}`, level: last && last.outcome === 'escalated' ? 'critical' : 'ok'};
+    if (last && duration !== null && outcome) {
+      return {text: `待命 · 最近 ${duration} ms ${outcome}`, level: last.outcome === 'escalated' ? 'critical' : 'ok'};
+    }
+    return {text: '待命', level: 'ok'};
   }
 
   function deriveControlCommandRejection(issueCodeValue) {
@@ -1668,80 +1667,19 @@
     };
   }
 
-  function recordingPresentation(status, scope, receivedAtMonotonicMs, nowMonotonicMs, synchronizedNowMs, previous = {}) {
-    const scopeKey = scope && scope.session_id ? `${scope.vehicle_id}:${scope.session_id}` : '';
-    if (!scopeKey) return {scopeKey, incomplete: false, text: '未连接', level: '', alerts: []};
-    const matches = scope && typeof scope.vehicle_id === 'string' && scope.vehicle_id && typeof scope.session_id === 'string' && scope.session_id &&
-        status && status.session_id === scope.session_id && status.vehicle_id === scope.vehicle_id;
-    const lanes = matches && Array.isArray(status.lanes) ? status.lanes : [];
-    const gap = previous.scopeKey === scopeKey && previous.incomplete === true ||
-        lanes.some(lane => lane && typeof lane === 'object' && typeof lane.camera_id === 'string' && lane.camera_id &&
-          lane.recording && lane.recording.schema_version === 1 && typeof lane.recording.incomplete === 'boolean' &&
-          (lane.recording.incomplete === true || lane.recording.state === 'failed'));
-    // The producer also sets incomplete for lost finalization evidence. Only
-    // a known AU/storage loss cause proves a gap; do not turn unknown into loss.
-    const knownLoss = record => ['recording_admission_overflow', 'recording_invalid_access_unit', 'recording_disk_full'].includes(record.issue_code);
-    const gapConfirmed = previous.scopeKey === scopeKey && previous.gapConfirmed === true ||
-        lanes.some(lane => lane && typeof lane.camera_id === 'string' && lane.camera_id && lane.recording &&
-          lane.recording.schema_version === 1 && typeof lane.recording.incomplete === 'boolean' &&
-          (lane.recording.incomplete === true || lane.recording.state === 'failed') && knownLoss(lane.recording));
-    const idleAction = '车辆空闲后检查存储空间、目录权限和车端录制日志';
-    const unknown = () => ({scopeKey, incomplete: gap, gapConfirmed, text: gapConfirmed ? '录像不完整，当前状态未确认' : gap ? '录像证据不足，完整性待确认' : '录像状态未确认',
-      level: 'warn', alerts: [`${gapConfirmed ? '本会话录像存在已确认缺口；' : gap ? '录像证据不足，完整性待确认；' : ''}录像状态未确认。下一步：${idleAction}；保留已有片段和日志，旧版车端请更新以取得录制反馈。`]});
-    // Media status normally arrives once per second. This three-second bound
-    // controls diagnostic presentation only, never the critical-video gate.
-    if (!matches || !lanes.length || lanes.length > 64 || !Number.isFinite(receivedAtMonotonicMs) ||
-        !Number.isFinite(nowMonotonicMs) || nowMonotonicMs < receivedAtMonotonicMs || nowMonotonicMs - receivedAtMonotonicMs > 3000 ||
-        !Number.isFinite(status.reported_at_utc_ms) || !Number.isFinite(synchronizedNowMs) ||
-        status.reported_at_utc_ms > synchronizedNowMs || synchronizedNowMs - status.reported_at_utc_ms > 3000) return unknown();
-    const states = ['disabled', 'starting', 'recording', 'failed', 'finalizing', 'finalized', 'cleanup_pending'];
-    const number = value => Number.isSafeInteger(value) && value >= 0;
-    if (lanes.some(lane => !lane || typeof lane !== 'object' || typeof lane.camera_id !== 'string' || !lane.camera_id || !lane.recording ||
-        lane.recording.schema_version !== 1 || !states.includes(lane.recording.state) ||
-        typeof lane.recording.recording_attempt_id !== 'string' || lane.recording.configured_enabled === true && !lane.recording.recording_attempt_id ||
-        lane.recording.configured_enabled === false && (lane.recording.active !== false || lane.recording.state !== 'disabled') ||
-        ['configured_enabled', 'active', 'incomplete', 'final_eos_received', 'cleanup_pending', 'summary_persisted']
-          .some(key => typeof lane.recording[key] !== 'boolean') ||
-        ['accepted_access_units', 'worker_input_access_units', 'finalized_segments', 'unfinished_segments', 'status_revision', 'summary_revision']
-          .some(key => !number(lane.recording[key]))) || new Set(lanes.map(lane => lane.camera_id)).size !== lanes.length) return unknown();
-    const enabled = lanes.filter(lane => lane.recording.configured_enabled === true);
-    // A fresh parent poll can carry old child status. Use the worker's source
-    // timestamp too; receiving the same status again cannot renew its evidence.
-    if (enabled.some(lane => !number(lane.recording.reported_at_utc_ms) || lane.recording.reported_at_utc_ms === 0 ||
-        lane.recording.reported_at_utc_ms > synchronizedNowMs || synchronizedNowMs - lane.recording.reported_at_utc_ms > 3000)) return unknown();
-    const action = lane => typeof lane.recording.next_action === 'string' && lane.recording.next_action.trim()
-      ? lane.recording.next_action.trim().slice(0, 512) : idleAction;
-    if (gap) {
-      const faults = enabled.filter(lane => lane.recording.incomplete || lane.recording.state === 'failed' || lane.recording.cleanup_pending);
-      const alerts = faults.length ? faults.map(lane => `${lane.camera_id}：${knownLoss(lane.recording) ? '录像不完整，已确认缺口，不能补回此前缺录' : '录像证据不足，完整性待确认'}${lane.recording.cleanup_pending ? '，收尾未完成' : ''}。下一步：${action(lane)}。`) : [];
-      if (gapConfirmed) alerts.push(`本会话录像存在已确认缺口；当前录制恢复也不能补回此前缺口。下一步：${idleAction}，保存现有日志和录像供核查。`);
-      else if (!faults.length) alerts.push(`此前录像完整性尚未获确认；当前录制恢复不能证明此前完整。下一步：${idleAction}，保留已有片段和日志核查封装证据。`);
-      return {scopeKey, incomplete: true, gapConfirmed, text: gapConfirmed ? '录像不完整' : '录像证据不足，完整性待确认', level: 'warn', alerts};
-    }
-    if (!enabled.length) return {scopeKey, incomplete: false, text: '未启用', level: '', alerts: []};
-    if (enabled.every(lane => {const value=lane.recording;return value.state==='finalized' && !value.active && value.final_eos_received &&
-        !value.cleanup_pending && value.summary_persisted && value.accepted_access_units>0 &&
-        value.worker_input_access_units===value.accepted_access_units && value.finalized_segments>0 && value.unfinished_segments===0 && value.status_revision>0 && value.summary_revision>0}))
-      return {scopeKey, incomplete: false, text: '车端报告本次录像封装完成', level: '', alerts: []};
-    if (enabled.some(lane => lane.recording.cleanup_pending)) return {scopeKey, incomplete: false, text: '录像收尾未完成', level: 'warn',
-      alerts: [`录像收尾仍待确认。下一步：${idleAction}，等待车端完成清理；保留已有片段。`]};
-    if (enabled.some(lane => lane.recording.state==='finalizing')) return {scopeKey, incomplete: false, text: '录像封装中', level: 'warn', alerts: []};
-    if (enabled.every(lane => lane.recording.state==='recording' && lane.recording.active && lane.recording.worker_input_access_units>0))
-      return {scopeKey, incomplete: false, text: '录制进行中，完整性待结束确认', level: '', alerts: []};
-    if (enabled.some(lane => lane.recording.state==='starting')) return {scopeKey, incomplete: false, text: '录像启动中', level: 'warn', alerts: []};
-    return unknown();
-  }
-
   function safeLogoutFeedback(request, message, receivedAtMonotonicMs, nowMonotonicMs, synchronizedNowMs) {
     const rejected = reason => ({confirmed: false, reason});
     if (!request || !message || message.event !== 'vehicle_telemetry') return rejected('feedback_missing');
     if (message.session_id !== request.session_id || message.vehicle_id !== request.vehicle_id || message.driver_id !== request.driver_id) return rejected('session_changed');
     if (!Number.isSafeInteger(message.control_status_seq) || message.control_status_seq <= request.status_floor ||
         !Number.isFinite(receivedAtMonotonicMs) || receivedAtMonotonicMs < request.started_at_monotonic_ms) return rejected('feedback_not_new');
-    if (!Number.isFinite(synchronizedNowMs) || !Number.isFinite(request.source_floor_utc_ms)) return rejected('clock_untrusted');
     const sentAt = message.sent_at_utc_ms;
-    if (!Number.isFinite(sentAt) || sentAt < request.source_floor_utc_ms || sentAt > synchronizedNowMs ||
-        !telemetryFreshness(message, receivedAtMonotonicMs, nowMonotonicMs, synchronizedNowMs).fresh) return rejected('feedback_stale');
+    const syncTrusted = Number.isFinite(synchronizedNowMs) && Number.isFinite(request.source_floor_utc_ms);
+    const freshness = telemetryFreshness(message, receivedAtMonotonicMs, nowMonotonicMs, syncTrusted ? synchronizedNowMs : null);
+    const fresh = freshness.received_age_ms !== null && freshness.received_age_ms <= 500 &&
+        (!syncTrusted || (freshness.source_age_ms !== null && freshness.source_age_ms <= 500));
+    if ((syncTrusted && (!Number.isFinite(sentAt) || sentAt < request.source_floor_utc_ms || sentAt > synchronizedNowMs)) ||
+        !fresh) return rejected('feedback_stale');
     const adapter = message.vehicle_adapter || {}, handshake = message.vcu_handshake || {}, feedback = message.can_feedback || {};
     if (adapter.opened !== true || adapter.healthy !== true || adapter.last_error || handshake.state === 'fault' || handshake.state === 'closed') return rejected('adapter_failed');
     // The current bridge exposes Disarmed only after the final safe CAN batch
@@ -1862,7 +1800,6 @@
     reduceControlOutcome,
     controlOutcomesBalanced,
     telemetryFreshness,
-    recordingPresentation,
     safeLogoutFeedback,
     safeLogoutPresentation,
     selectedIcePair,

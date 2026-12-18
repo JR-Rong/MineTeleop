@@ -35,7 +35,7 @@ int main() {
     expect(loaded.visual_assets_root == (root / "assets"), "relocated bundle root did not resolve");
     expect(loaded.scene_manifest == "models/custom/model.json", "replacement model config lost");
     expect(loaded.control_transport_mode == "p2p_preferred" && !loaded.enable_experimental_control_transport &&
-        !loaded.enable_experimental_direct_authority, "normal product default needs experimental flags");
+        loaded.enable_experimental_direct_authority, "p2p_preferred product default must enable lightweight direct authority");
     for (const auto* mode : {"cloud_only", "p2p_preferred", "relay", ""}) {
       std::ofstream(yaml) << "driver:\n  id: test\ncloud:\n  signaling_url: ws://127.0.0.1:8765/signaling\ncontrol:\n  transport_mode: '" << mode << "'\n";
       bool invalid_mode = false;
