@@ -1,4 +1,5 @@
 #include "mine_teleop/bench/native_control_mailbox.hpp"
+#include "mine_teleop/detail/control_courier_wakeup.hpp"
 #include <iostream>
 #include <atomic>
 #include <stdexcept>
@@ -11,6 +12,14 @@ void require(bool value, const char* why) { if (!value) throw std::runtime_error
 }
 int main() {
   try {
+    using namespace std::chrono_literals;
+    ControlCourierWakeup wakeup;
+    wakeup.notify();
+    wakeup.notify();
+    require(wakeup.wait_for(0ms) && !wakeup.wait_for(1ms), "pending work was lost or not coalesced");
+    std::jthread publisher([&] { wakeup.notify(); });
+    require(wakeup.wait_for(1s), "publisher did not wake courier");
+
     const NativeMediaScope scope{"session-a", 7, "attempt-a"};
     const NativeMediaScope stale{"session-a", 7, "attempt-old"};
     NativeControlMailbox box(scope);

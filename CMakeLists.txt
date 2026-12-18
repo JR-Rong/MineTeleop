@@ -180,6 +180,7 @@ target_include_directories(mine_teleop_runtime
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/cpp/include>
     $<INSTALL_INTERFACE:include>
   PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/deployments/chassis-control-bridge
     ${CMAKE_CURRENT_BINARY_DIR}/generated
 )
 target_link_libraries(mine_teleop_runtime

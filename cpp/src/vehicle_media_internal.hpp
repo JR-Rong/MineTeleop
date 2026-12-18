@@ -110,16 +110,6 @@ inline std::string pipeline_identifier(std::string_view value) {
   return result;
 }
 
-inline std::string quote_pipeline(std::string_view value) {
-  std::string result{"\""};
-  for (const auto character : value) {
-    if (character == '\\' || character == '"') result.push_back('\\');
-    result.push_back(character);
-  }
-  result.push_back('"');
-  return result;
-}
-
 inline std::string iso_time(std::int64_t timestamp_ms) {
   const std::time_t seconds = static_cast<std::time_t>(timestamp_ms / 1000);
   std::tm value{};

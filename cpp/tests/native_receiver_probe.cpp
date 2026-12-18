@@ -244,6 +244,39 @@ bool pts_self_test() {
   return ok;
 }
 
+// Drive the production pad callbacks past 210 min at 30 fps without
+// sleeping. This checks frame admission, not a wall-clock network soak.
+bool continuous_pts_self_test() {
+  constexpr unsigned frames = 210 * 60 * 30 + 1;
+  Track track;
+  // Exercise trace saturation without allocating two JSON arrays per frame
+  // in debug builds, then run the same path with desktop tracing disabled.
+  track.drawn_events[131070] = nullptr;
+  track.decoded_events[131070] = nullptr;
+  GstPadProbeInfo info{};
+  auto* buffer = gst_buffer_new();
+  info.type = GST_PAD_PROBE_TYPE_BUFFER;
+  info.data = buffer;
+  for (unsigned i = 1; i <= frames; ++i) {
+    if (i == 3) track.collect_frame_events = false;
+    GST_BUFFER_PTS(buffer) = GST_SECOND * i / 30;
+    if (Track::raw(nullptr, &info, &track) != GST_PAD_PROBE_OK) break;
+    Track::display_sink(nullptr, &info, &track);
+  }
+  const auto accepted = track.counters();
+  // Both a duplicate and a very old replay outside the matching window
+  // must be rejected, even after the diagnostic arrays fill up.
+  const bool duplicate = Track::raw(nullptr, &info, &track) == GST_PAD_PROBE_DROP;
+  GST_BUFFER_PTS(buffer) = GST_SECOND / 30;
+  const bool regressed = Track::raw(nullptr, &info, &track) == GST_PAD_PROBE_DROP;
+  Track::display_sink(nullptr, &info, &track);
+  gst_buffer_unref(buffer);
+  return accepted.at("decoded") == frames && accepted.at("drawn") == frames &&
+      duplicate && regressed && track.drawn == frames && track.decoded == frames &&
+      track.drawn_events.size() == 131072 && track.decoded_events.size() == 131072 &&
+      track.recent_pts.size() <= Track::kInFlightFrames;
+}
+
 bool camera_mid_self_test() {
   const std::string text = "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"
       "m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:front-mid\r\n"
@@ -365,7 +398,7 @@ int probe_main(int argc, char** argv, void*) {
   try {
     if (argc == 2 && std::string(argv[1]) == "--self-test") {
       gst_init(nullptr, nullptr);
-      const bool pts_passed = pts_self_test();
+      const bool pts_passed = pts_self_test() && continuous_pts_self_test();
       const bool camera_mid_passed = camera_mid_self_test();
       const bool rtp_lifetime_passed = rtp_callback_lifetime_self_test();
       const bool wan_passed = wan_candidate_self_test();

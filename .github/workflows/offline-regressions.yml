@@ -99,12 +99,8 @@ jobs:
           for binary in \
             mine-teleop-bench-capture-probe \
             mine-teleop-native-receiver-probe \
-            mine-teleop-recorder \
             mine-teleop \
             mine-teleop-bench-containment-tests \
-            mine-teleop-recording-transport-tests \
-            mine-teleop-recording-upload-tests \
-            mine-teleop-recording-gstreamer-tests \
             mine-teleop-media-freshness-tests \
             mine-teleop-media-freshness-gstreamer-tests \
             mine-teleop-clock-fault-tests \
@@ -112,6 +108,7 @@ jobs:
             mine-teleop-control-recovery-tests \
             mine-teleop-control-tests \
             mine-teleop-native-control-intent-tests \
+            mine-teleop-native-control-courier-tests \
             mine-teleop-native-control-mailbox-tests \
             mine-teleop-native-control-publication-tests \
             mine-teleop-native-control-channel-tests \
@@ -133,7 +130,8 @@ jobs:
           root = pathlib.Path(sys.argv[1])
           digest = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
           sources = subprocess.check_output(
-              ['git', 'ls-files', '-z', '--', 'CMakeLists.txt', 'cmake', 'cpp'], text=True
+              ['git', 'ls-files', '-z', '--', 'CMakeLists.txt', 'cmake', 'cpp',
+               'deployments/chassis-control-bridge/mine_teleop_chassis_bridge.h'], text=True
           ).split('\0')
           source_sha256 = {name: digest(pathlib.Path(name)) for name in sources if name}
           binaries = {

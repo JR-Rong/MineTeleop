@@ -684,6 +684,7 @@ Json DriverConsoleRuntime::publish_native_emergency_locked(const NativeControlIn
   emergency_stop_owner_ = sample.owner_ui_instance_id; emergency_stop_ui_epoch_ = sample.ui_control_epoch;
   emergency_stop_session_generation_ = generation; emergency_stop_attempt_ = media_scope_id_;
   emergency_stop_latency_.note_sent(payload.at("seq").get<std::uint64_t>(), payload.at("intent_seq").get<std::uint64_t>(), published, true);
+  courier_wakeup_->notify();
   if (native_control_trace_) native_control_trace_->enqueue({{"stage", "emergency_native_published"},
       {"trace_session_id", session_id_}, {"seq", payload.at("seq")}, {"intent_seq", payload.at("intent_seq")},
       {"published_monotonic_ms", published}, {"scope_ui_epoch", sample.ui_control_epoch}});
@@ -785,6 +786,10 @@ void DriverConsoleRuntime::consume_feedback_status_locked(const Json& value, std
   if (!control_transport_pending_status_.contains(event) || status.at("control_status_seq").get<std::uint64_t>() >
       control_transport_pending_status_.at(event).at("control_status_seq").get<std::uint64_t>())
     control_transport_pending_status_[event] = std::move(status);
+}
+
+static int native_control_period_ms(const DriverConfig& config) {
+  return std::max(1, static_cast<int>(std::llround(1000.0 / config.rate_hz)));
 }
 
 Json DriverConsoleRuntime::control_transport_bridge(const Json& input, const HttpRequest* request) {
@@ -901,9 +906,13 @@ Json DriverConsoleRuntime::control_transport_bridge(const Json& input, const Htt
   control_transport_pending_status_ = Json::object();
   std::sort(statuses.begin(), statuses.end(), [](const Json& left, const Json& right) {
     return left.at("control_status_seq").get<std::uint64_t>() < right.at("control_status_seq").get<std::uint64_t>(); });
+  // An estimate for the courier's next fetch only. The next command has
+  // not been sampled yet and all validity checks still run on that fetch.
+  const auto next_publication = frame.is_object()
+      ? std::max<std::int64_t>(0, native_control_period_ms(config_) - age) : 0;
   return {{"protocol", detail::kControlTransportCapability}, {"enabled", capable && control_transport_cloud_capable_},
       {"transport", control_transport_sender_.status()}, {"feedback_transport", feedback_transport_sender_.status()}, {"statuses", std::move(statuses)}, {"frame_json", frame.is_object() ? Json(frame.dump()) : Json(nullptr)}, {"frame", std::move(frame)},
-      {"valid_for_ms", valid_for_ms}};
+      {"valid_for_ms", valid_for_ms}, {"next_publication_in_ms", next_publication}};
 }
 
 bool DriverConsoleRuntime::drain_native_control_acknowledgements_locked(
@@ -1618,6 +1627,7 @@ bool DriverConsoleRuntime::send_native_control_sample(std::stop_token stop) {
         control_transport_latest_dc_["bridge_ui_epoch"] = sample.ui_control_epoch;
         control_transport_latest_dc_at_ms_ = send_started_monotonic_ms;
         control_dc_ack_window_.note_sent(sequence, send_started_monotonic_ms);
+        courier_wakeup_->notify();
       } else {
         if (!control_signaling_websocket_ || !control_signaling_websocket_->connected())
           throw std::runtime_error("WSS fallback unavailable after direct path boundary");
@@ -1776,8 +1786,7 @@ void DriverConsoleRuntime::native_control_sender_loop(std::stop_token stop_token
       {"effective_qos", static_cast<int>(effective_qos)},
       {"relative_priority", relative_priority}});
 #endif
-  const auto period = std::chrono::milliseconds(
-      std::max(1, static_cast<int>(std::llround(1000.0 / config_.rate_hz))));
+  const auto period = std::chrono::milliseconds(native_control_period_ms(config_));
   auto next_send = std::chrono::steady_clock::now();
   bool socket_wait_allowed = true;
   while (!stop_token.stop_requested()) {
@@ -2009,13 +2018,7 @@ Json DriverConsoleRuntime::renew_control_authority() {
       reset_native_control_state();
       std::lock_guard lock(mutex_);
       if (session_id_ == session) {
-        session_id_.clear();
-        control_token_.clear();
-        control_token_expires_at_ms_ = 0;
-        control_token_renew_at_ms_ = 0;
-        sequence_ = 0;
-        reset_control_profile_locked();
-        connected_at_ms_ = 0;
+        clear_control_session_locked();
       }
     }
     throw;
@@ -2059,13 +2062,7 @@ Json DriverConsoleRuntime::login_locked(std::string_view password) {
       std::lock_guard lock(mutex_);
       driver_token_.clear();
       driver_token_expires_at_ms_ = 0;
-      session_id_.clear();
-      control_token_.clear();
-      control_token_expires_at_ms_ = 0;
-      control_token_renew_at_ms_ = 0;
-      sequence_ = 0;
-      reset_control_profile_locked();
-      connected_at_ms_ = 0;
+      clear_control_session_locked();
     }
   }
   const auto credential = password.empty() ? password_ : std::string(password);
@@ -2182,13 +2179,7 @@ Json DriverConsoleRuntime::vehicles() {
       std::lock_guard lock(mutex_);
       driver_token_.clear();
       driver_token_expires_at_ms_ = 0;
-      session_id_.clear();
-      control_token_.clear();
-      control_token_expires_at_ms_ = 0;
-      control_token_renew_at_ms_ = 0;
-      sequence_ = 0;
-      reset_control_profile_locked();
-      connected_at_ms_ = 0;
+      clear_control_session_locked();
       authorized_vehicles_ = Json::array();
     }
     auto recovered = login_locked({});
@@ -2399,13 +2390,7 @@ Json DriverConsoleRuntime::connect_locked(std::string_view requested_vehicle_id,
     if (current_vehicle == target) {
       reset_native_control_state();
       std::lock_guard lock(mutex_);
-      session_id_.clear();
-      control_token_.clear();
-      control_token_expires_at_ms_ = 0;
-      control_token_renew_at_ms_ = 0;
-      sequence_ = 0;
-      reset_control_profile_locked();
-      connected_at_ms_ = 0;
+      clear_control_session_locked();
     }
   }
 
@@ -2464,13 +2449,7 @@ Json DriverConsoleRuntime::connect_locked(std::string_view requested_vehicle_id,
       reset_native_control_state();
       std::lock_guard lock(mutex_);
       if (session_id_ == session_id) {
-        session_id_.clear();
-        control_token_.clear();
-        control_token_expires_at_ms_ = 0;
-        control_token_renew_at_ms_ = 0;
-        sequence_ = 0;
-        reset_control_profile_locked();
-        connected_at_ms_ = 0;
+        clear_control_session_locked();
       }
     }
     std::rethrow_exception(failure);
@@ -2522,13 +2501,7 @@ Json DriverConsoleRuntime::end_session_locked(std::string_view reason) {
   {
     std::lock_guard lock(mutex_);
     if (session_id_ == session) {
-      session_id_.clear();
-      control_token_.clear();
-      control_token_expires_at_ms_ = 0;
-      control_token_renew_at_ms_ = 0;
-      sequence_ = 0;
-      reset_control_profile_locked();
-      connected_at_ms_ = 0;
+      clear_control_session_locked();
     }
   }
   response["driver_id"] = driver_id();
@@ -2663,13 +2636,7 @@ Json DriverConsoleRuntime::disconnect_locked(std::string_view reason) {
     close_signaling_websocket();
     reset_native_control_state();
     std::lock_guard lock(mutex_);
-    session_id_.clear();
-    control_token_.clear();
-    control_token_expires_at_ms_ = 0;
-    control_token_renew_at_ms_ = 0;
-    sequence_ = 0;
-    reset_control_profile_locked();
-    connected_at_ms_ = 0;
+    clear_control_session_locked();
     authorized_vehicles_ = Json::array();
     password_.clear();
     return {{"driver_id", driver_id()}, {"state", "offline"}, {"session_id", session}};
@@ -2684,13 +2651,7 @@ Json DriverConsoleRuntime::disconnect_locked(std::string_view reason) {
     if (driver_token_ == token) {
       driver_token_.clear();
       driver_token_expires_at_ms_ = 0;
-      session_id_.clear();
-      control_token_.clear();
-      control_token_expires_at_ms_ = 0;
-      control_token_renew_at_ms_ = 0;
-      sequence_ = 0;
-      reset_control_profile_locked();
-      connected_at_ms_ = 0;
+      clear_control_session_locked();
       authorized_vehicles_ = Json::array();
       password_.clear();
     }
@@ -2764,13 +2725,7 @@ Json DriverConsoleRuntime::poll_signaling() {
         std::lock_guard lock(mutex_);
         signaling_available_ = true;
         if (session_id_ == session) {
-          session_id_.clear();
-          control_token_.clear();
-          control_token_expires_at_ms_ = 0;
-          control_token_renew_at_ms_ = 0;
-          sequence_ = 0;
-          reset_control_profile_locked();
-          connected_at_ms_ = 0;
+          clear_control_session_locked();
         }
       }
       close_signaling_websocket();
@@ -2922,13 +2877,7 @@ Json DriverConsoleRuntime::send_signaling_message(
         {
           std::lock_guard lock(mutex_);
           if (session_id_ == session) {
-            session_id_.clear();
-            control_token_.clear();
-            control_token_expires_at_ms_ = 0;
-            control_token_renew_at_ms_ = 0;
-            sequence_ = 0;
-            reset_control_profile_locked();
-            connected_at_ms_ = 0;
+            clear_control_session_locked();
           }
         }
         close_signaling_websocket();
@@ -3112,6 +3061,16 @@ Json DriverConsoleRuntime::control_profile_locked() const {
       {"initialized", control_profile_initialized_},
       {"last_prepared_seq", last_control_profile_prepared_seq_},
   };
+}
+
+void DriverConsoleRuntime::clear_control_session_locked() {
+  session_id_.clear();
+  control_token_.clear();
+  control_token_expires_at_ms_ = 0;
+  control_token_renew_at_ms_ = 0;
+  sequence_ = 0;
+  reset_control_profile_locked();
+  connected_at_ms_ = 0;
 }
 
 void DriverConsoleRuntime::reset_control_profile_locked() {

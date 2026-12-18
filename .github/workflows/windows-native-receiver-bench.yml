@@ -6,6 +6,7 @@ on:
       - 'CMakeLists.txt'
       - 'cmake/**'
       - 'cpp/**'
+      - 'deployments/chassis-control-bridge/mine_teleop_chassis_bridge.h'
       - 'configs/**'
       - 'packaging/windows/**'
       - 'scripts/build/build_windows_control_bundle.ps1'

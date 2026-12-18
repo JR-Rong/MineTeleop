@@ -706,6 +706,7 @@ void real_service_switch_does_not_disable_watchdog() {
 
 void bridge_withholds_frame_while_dc_send_not_ready() {
   DriverConfig config; config.driver_id = "driver-001"; config.signaling_url = "http://127.0.0.1:1";
+  config.rate_hz = 10;  // One period equals the 100 ms publication budget in this fixture.
   config.browser_event_log_path.clear();
   DriverConsoleRuntime runtime(config, "vehicle-001", "fixture");
   const std::string key = "01234567890123456789012345678901";
@@ -722,16 +723,19 @@ void bridge_withholds_frame_while_dc_send_not_ready() {
   const auto held = runtime.control_transport_bridge(blocked);
   expect(held.at("enabled") == true && held.at("transport").at("path") == "dc" &&
       held.at("frame").is_null() && held.at("frame_json").is_null() &&
+      held.at("next_publication_in_ms") == 0 &&
       held.at("valid_for_ms").get<std::int64_t>() > 0,
       "dc_send_ready=false either broke DC readiness or consumed the fresh frame");
   const auto delivered = runtime.control_transport_bridge(req);
   expect(delivered.at("frame").is_object() && delivered.at("frame").at("seq") == 7 &&
+      delivered.at("next_publication_in_ms") == delivered.at("valid_for_ms") &&
       delivered.at("frame_json").is_string(),
       "held fresh frame was not delivered once dc_send_ready became true");
   DriverConsoleTransportTestAccess::publish_bridge_frame(
       runtime, payload(8, 1050), now_ms - detail::kNativeBridgePublicationMaxAgeMs - 1);
   const auto expired = runtime.control_transport_bridge(req);
-  expect(expired.at("frame").is_null() && expired.at("valid_for_ms") == 0,
+  expect(expired.at("frame").is_null() && expired.at("valid_for_ms") == 0 &&
+      expired.at("next_publication_in_ms") == 0,
       "expired publication was delivered after drain");
 }
 }  // namespace

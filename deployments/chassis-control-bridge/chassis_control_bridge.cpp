@@ -794,23 +794,6 @@ class BridgeRuntime {
     return full_scale_motor_torque_nm_;
   }
 
-  void log_api_failure(
-      std::string_view operation,
-      std::string_view issue_code,
-      std::string_view error,
-      std::string_view operator_action) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    logger_.issue(
-        "bridge_api_operation_failed",
-        issue_code,
-        operation,
-        error,
-        operator_action,
-        "local_full_stop",
-        "\"running\":" + std::string(running_.load() ? "true" : "false") +
-            ",\"io_error\":" + std::to_string(io_error_));
-  }
-
   void fail_control_apply(
       std::string_view issue_code,
       std::string_view error,

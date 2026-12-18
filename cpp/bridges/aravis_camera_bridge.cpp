@@ -7,7 +7,6 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <memory>
@@ -17,21 +16,11 @@
 #include <string_view>
 #include <vector>
 
+#include "camera_arguments.hpp"
+
 namespace {
 
-struct Arguments {
-  bool list{false};
-  bool json{false};
-  int device_index{0};
-  std::string serial;
-  std::string model;
-  int width{1280};
-  int height{720};
-  int fps{30};
-  int frames{0};
-  int timeout_ms{2000};
-  int jpeg_quality{80};
-};
+using mine_teleop::camera_bridge::Arguments;
 
 struct DeviceDescription {
   std::string id;
@@ -40,55 +29,6 @@ struct DeviceDescription {
   std::string serial;
   std::string protocol;
 };
-
-std::string required_value(int& index, int argc, char** argv, std::string_view option) {
-  if (index + 1 >= argc) throw std::invalid_argument(std::string(option) + " requires a value");
-  return argv[++index];
-}
-
-int integer(std::string_view value, std::string_view option) {
-  std::size_t consumed = 0;
-  int result = 0;
-  try {
-    result = std::stoi(std::string(value), &consumed);
-  } catch (const std::exception&) {
-    throw std::invalid_argument(std::string(option) + " must be an integer");
-  }
-  if (consumed != value.size()) throw std::invalid_argument(std::string(option) + " must be an integer");
-  return result;
-}
-
-Arguments parse_arguments(int argc, char** argv) {
-  Arguments arguments;
-  for (int index = 1; index < argc; ++index) {
-    const std::string option(argv[index]);
-    if (option == "--list") arguments.list = true;
-    else if (option == "--json") arguments.json = true;
-    else if (option == "--device-index") arguments.device_index = integer(required_value(index, argc, argv, option), option);
-    else if (option == "--serial") arguments.serial = required_value(index, argc, argv, option);
-    else if (option == "--model") arguments.model = required_value(index, argc, argv, option);
-    else if (option == "--width") arguments.width = integer(required_value(index, argc, argv, option), option);
-    else if (option == "--height") arguments.height = integer(required_value(index, argc, argv, option), option);
-    else if (option == "--fps") arguments.fps = integer(required_value(index, argc, argv, option), option);
-    else if (option == "--frames") arguments.frames = integer(required_value(index, argc, argv, option), option);
-    else if (option == "--timeout-ms") arguments.timeout_ms = integer(required_value(index, argc, argv, option), option);
-    else if (option == "--jpeg-quality") arguments.jpeg_quality = integer(required_value(index, argc, argv, option), option);
-    else if (option == "--help" || option == "-h") {
-      std::cout << "Usage: mine-teleop-aravis-camera [--list --json] "
-                   "[--device-index N|--serial S|--model M] [--width W] [--height H] "
-                   "[--fps FPS] [--frames N] [--timeout-ms MS] [--jpeg-quality 1..99]\n";
-      std::exit(0);
-    } else {
-      throw std::invalid_argument("unknown option: " + option);
-    }
-  }
-  if (arguments.device_index < 0 || arguments.width <= 0 || arguments.height <= 0 || arguments.fps <= 0 ||
-      arguments.frames < 0 || arguments.timeout_ms <= 0 || arguments.jpeg_quality < 1 ||
-      arguments.jpeg_quality > 99) {
-    throw std::invalid_argument("Aravis camera numeric option is out of range");
-  }
-  return arguments;
-}
 
 std::string text(const char* value) {
   return value == nullptr ? std::string() : std::string(value);
@@ -507,7 +447,11 @@ class Camera {
 
 int main(int argc, char** argv) {
   try {
-    const auto arguments = parse_arguments(argc, argv);
+    const auto arguments = mine_teleop::camera_bridge::parse_arguments(
+        argc, argv, "Aravis",
+        "Usage: mine-teleop-aravis-camera [--list --json] "
+        "[--device-index N|--serial S|--model M] [--width W] [--height H] "
+        "[--fps FPS] [--frames N] [--timeout-ms MS] [--jpeg-quality 1..99]\n");
     AravisLifecycle lifecycle;
     const auto devices = enumerate_devices();
     if (arguments.list) {

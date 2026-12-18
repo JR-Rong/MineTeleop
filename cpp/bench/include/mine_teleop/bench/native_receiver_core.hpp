@@ -156,7 +156,9 @@ struct Options {
   // the duration of the callback; its caps are BGRA and its PTS was validated.
   std::function<void(const std::string&, GstSample*)> software_frame;
   std::optional<detail::NativeMediaScope> control_scope;
+  std::shared_ptr<detail::ControlCourierWakeup> courier_wakeup;
   bool fixture_loopback{false};  // In-process test only; never a command-line option.
+  bool collect_frame_events{true};  // Only diagnostic reports consume per-frame histories.
   bool trace_dtls_headers{false}; // Explicit isolated mock diagnostics only.
 };
 
@@ -463,7 +465,12 @@ struct Track {
   std::jthread consumer;
   std::mutex mutex;
   std::map<GstClockTime, double> compressed_at, decoded_at;
-  std::unordered_set<std::uint64_t> rtp_timestamps, decoded_pts;
+  std::unordered_set<std::uint64_t> rtp_timestamps;
+  // Accepted PTS are strictly increasing. Retain only the in-flight window
+  // for matching display callbacks, independently of the trace sample cap.
+  static constexpr std::size_t kInFlightFrames = 128;
+  std::deque<GstClockTime> recent_pts;
+  bool collect_frame_events{true};
   std::unordered_set<std::string> decoded_memory_types;
   std::uint64_t rtp_packets{}, decoded_buffers{}, duplicate_decoded_pts{}, regressed_decoded_pts{}, invalid_decoded_pts{}, corrupt_decoded_buffers{}, identity_overflow{};
   std::optional<std::uint32_t> first_rtp_ssrc;
@@ -472,8 +479,7 @@ struct Track {
   Samples decode_ms, decoded_gap_ms, consumed_gap_ms, consume_wait_ms;
   Json decoded_events = Json::array(), drawn_events = Json::array(), received_events = Json::array();
   GstClockTime last_draw_pts{GST_CLOCK_TIME_NONE};
-  GstClockTime last_decoded_pts{GST_CLOCK_TIME_NONE};
-  std::uint64_t decoded{}, consumed{}, unmatched_decode{}, unmatched_consume{};
+  std::uint64_t decoded{}, consumed{}, drawn{}, unmatched_decode{}, unmatched_consume{};
   double first{}, last_decoded{}, last_consumed{};
   int stalls{};
   std::atomic<int> frame_width{0}, frame_height{0};
@@ -482,7 +488,7 @@ struct Track {
   void stop() { consumer.request_stop(); if (consumer.joinable()) consumer.join(); }
   static void remember(std::map<GstClockTime, double>& times, GstClockTime pts, double time) {
     if (GST_CLOCK_TIME_IS_VALID(pts)) times[pts] = time;
-    while (times.size() > 128) times.erase(times.begin());
+    while (times.size() > kInFlightFrames) times.erase(times.begin());
   }
   static GstPadProbeReturn rtp(GstPad*, GstPadProbeInfo* info, gpointer data) {
     auto& self = *static_cast<Track*>(data);
@@ -501,7 +507,10 @@ struct Track {
       if (received > 0 && GST_CLOCK_TIME_IS_VALID(GST_BUFFER_PTS(buffer)) && self.received_events.size() < 131072)
         self.received_events.push_back({GST_BUFFER_PTS(buffer), received});
       ++self.rtp_packets;
-      if (self.rtp_timestamps.size() < 131072) self.rtp_timestamps.insert(identity); else ++self.identity_overflow;
+      if (self.collect_frame_events) {
+        if (self.rtp_timestamps.size() < 131072) self.rtp_timestamps.insert(identity);
+        else ++self.identity_overflow;
+      }
     }
     return GST_PAD_PROBE_OK;
   }
@@ -543,42 +552,41 @@ struct Track {
           self.decoded_memory_types.insert(memory->allocator && memory->allocator->mem_type?memory->allocator->mem_type:"unknown");
       }
       if (!GST_CLOCK_TIME_IS_VALID(pts)) { ++self.invalid_decoded_pts; return GST_PAD_PROBE_DROP; }
-      if (self.decoded_pts.size() >= 131072) { ++self.identity_overflow; return GST_PAD_PROBE_DROP; }
-      // Decoder drain may repeat an output PTS. It must not refresh frame age,
-      // inflate FPS or replace the newest sample with a repeat of old content.
-      if (self.decoded_pts.contains(pts)) { ++self.duplicate_decoded_pts; return GST_PAD_PROBE_DROP; }
-      // A distinct but older decoded frame must not renew display freshness.
-      // Discontinuous/restarted timestamps require a new track/session instead.
-      if (GST_CLOCK_TIME_IS_VALID(self.last_decoded_pts) && pts < self.last_decoded_pts) {
-        ++self.regressed_decoded_pts; return GST_PAD_PROBE_DROP;
+      // Neither repeated nor regressed frames may refresh video health.
+      if (!self.recent_pts.empty() && pts <= self.recent_pts.back()) {
+        if (self.was_decoded(pts)) ++self.duplicate_decoded_pts;
+        else ++self.regressed_decoded_pts;
+        return GST_PAD_PROBE_DROP;
       }
-      self.decoded_pts.insert(pts);
-      self.last_decoded_pts = pts;
+      self.recent_pts.push_back(pts);
+      if (self.recent_pts.size() > kInFlightFrames) self.recent_pts.pop_front();
       const auto found = self.compressed_at.find(GST_BUFFER_PTS(buffer));
       if (found != self.compressed_at.end()) { self.decode_ms.add(now - found->second); self.compressed_at.erase(found); }
       else ++self.unmatched_decode;
       remember(self.decoded_at, GST_BUFFER_PTS(buffer), now);
       if (self.last_decoded > 0) self.decoded_gap_ms.add(now - self.last_decoded); else self.first = now;
-      if (self.decoded_events.size() < 131072) self.decoded_events.push_back({pts, now});
+      if (self.collect_frame_events && self.decoded_events.size() < 131072) self.decoded_events.push_back({pts, now});
       self.last_decoded = now;
       ++self.decoded;
     }
     return GST_PAD_PROBE_OK;
   }
+  bool was_decoded(GstClockTime pts) const {
+    return std::binary_search(recent_pts.begin(), recent_pts.end(), pts);
+  }
+  void observe_draw(GstBuffer* buffer) {
+    if (!buffer) return;
+    const auto pts = GST_BUFFER_PTS(buffer);
+    std::lock_guard lock(mutex);
+    if (!was_decoded(pts) || (GST_CLOCK_TIME_IS_VALID(last_draw_pts) && pts <= last_draw_pts)) return;
+    last_draw_pts = pts;
+    ++drawn;
+    if (collect_frame_events && drawn_events.size() < 131072) drawn_events.push_back({pts, bench_now_ms()});
+  }
   // client-draw runs when GL is about to draw a sample, not at scan-out.
   // Returning FALSE preserves glimagesink's default renderer.
   static gboolean draw(GstElement*, gpointer, GstSample* sample, gpointer data) {
-    auto& self = *static_cast<Track*>(data);
-    auto* buffer = sample ? gst_sample_get_buffer(sample) : nullptr;
-    if (buffer) {
-      std::lock_guard lock(self.mutex);
-      const auto pts = GST_BUFFER_PTS(buffer);
-      if (GST_CLOCK_TIME_IS_VALID(pts) && self.decoded_pts.contains(pts) &&
-          (!GST_CLOCK_TIME_IS_VALID(self.last_draw_pts) || pts > self.last_draw_pts)) {
-        self.last_draw_pts = pts;
-        if (self.drawn_events.size() < 131072) self.drawn_events.push_back({pts, bench_now_ms()});
-      }
-    }
+    if (sample) static_cast<Track*>(data)->observe_draw(gst_sample_get_buffer(sample));
     return FALSE;
   }
   static gboolean retained_draw(GstElement* element, gpointer context, GstSample* sample, gpointer data) {
@@ -587,21 +595,12 @@ struct Track {
   }
   static void release_draw_owner(gpointer data, GClosure*) { release_callback_owner<Track>(data); }
   static GstPadProbeReturn display_sink(GstPad*, GstPadProbeInfo* info, gpointer data) {
-    auto& self = *static_cast<Track*>(data);
-    if (auto* buffer = GST_PAD_PROBE_INFO_BUFFER(info)) {
-      std::lock_guard lock(self.mutex);
-      const auto pts = GST_BUFFER_PTS(buffer);
-      if (GST_CLOCK_TIME_IS_VALID(pts) && self.decoded_pts.contains(pts) &&
-          (!GST_CLOCK_TIME_IS_VALID(self.last_draw_pts) || pts > self.last_draw_pts)) {
-        self.last_draw_pts = pts;
-        if (self.drawn_events.size() < 131072) self.drawn_events.push_back({pts, bench_now_ms()});
-      }
-    }
+    static_cast<Track*>(data)->observe_draw(GST_PAD_PROBE_INFO_BUFFER(info));
     return GST_PAD_PROBE_OK;
   }
   Json counters() {
     std::lock_guard lock(mutex);
-    return {{"pad", pad}, {"camera_id", camera_id}, {"decoded", decoded}, {"consumed", consumed}, {"drawn", drawn_events.size()},
+    return {{"pad", pad}, {"camera_id", camera_id}, {"decoded", decoded}, {"consumed", consumed}, {"drawn", drawn},
             {"last_consumed_ms", last_consumed}, {"rtp_packets", rtp_packets},
             {"rtp_unique_frames", rtp_timestamps.size()},
             {"first_rtp_ssrc", first_rtp_ssrc ? Json(*first_rtp_ssrc) : Json(nullptr)},
@@ -648,7 +647,7 @@ struct Track {
     std::lock_guard lock(mutex);
     return {{"pad", pad}, {"camera_id", camera_id}, {"decoded_frames", decoded}, {"decoded_buffers", decoded_buffers}, {"consumed_frames", consumed},
             {"rtp_packets", rtp_packets}, {"rtp_unique_frame_timestamps", rtp_timestamps.size()},
-            {"decoded_unique_pts", decoded_pts.size()}, {"duplicate_decoded_pts", duplicate_decoded_pts},
+            {"decoded_unique_pts", decoded}, {"duplicate_decoded_pts", duplicate_decoded_pts},
             {"regressed_decoded_pts", regressed_decoded_pts},
             {"invalid_decoded_pts", invalid_decoded_pts}, {"identity_observation_overflow", identity_overflow},
             {"corrupt_decoded_buffers", corrupt_decoded_buffers},
@@ -672,7 +671,7 @@ class Receiver {
     if (!peer_) { gst_object_unref(pipeline_); pipeline_ = nullptr; throw std::runtime_error("webrtcbin unavailable"); }
     gst_bin_add(GST_BIN(pipeline_), peer_);
     if (options.control_scope) {
-      try { control_channel_ = std::make_unique<detail::NativeControlChannel>(peer_, *options.control_scope); }
+      try { control_channel_ = std::make_unique<detail::NativeControlChannel>(peer_, *options.control_scope, options.courier_wakeup); }
       catch (...) { gst_object_unref(pipeline_); pipeline_ = nullptr; peer_ = nullptr; throw; }
     }
     g_object_set(peer_, "bundle-policy", GST_WEBRTC_BUNDLE_POLICY_MAX_BUNDLE,
@@ -860,7 +859,7 @@ class Receiver {
         gst_object_unref(sink);
       }
     }
-    if (name != "rtpjitterbuffer") return;
+    if (name != "rtpjitterbuffer" || !self.options_.collect_frame_events) return;
     auto* sink = gst_element_get_static_pad(element, "sink");
     gst_pad_add_probe(sink, GST_PAD_PROBE_TYPE_BUFFER, retained_probe<ArrivalTimes, ArrivalTimes::record>,
         new std::shared_ptr<ArrivalTimes>(self.arrivals_), release_callback_owner<ArrivalTimes>);
@@ -1031,7 +1030,8 @@ class Receiver {
     auto track = std::make_shared<Track>();
     track->pad = GST_PAD_NAME(pad);
     if (mapped_index >= 0) track->camera_id = options_.camera_ids[static_cast<std::size_t>(mapped_index)];
-    track->arrivals = arrivals_;
+    track->collect_frame_events = options_.collect_frame_events;
+    if (track->collect_frame_events) track->arrivals = arrivals_;
     track->sink = gst_bin_get_by_name(GST_BIN(bin), "out");
     if (options_.display) {
       auto* display = gst_bin_get_by_name(GST_BIN(bin), "display");

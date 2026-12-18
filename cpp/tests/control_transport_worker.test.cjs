@@ -8,10 +8,11 @@ const tests=[];const test=(name,run)=>tests.push({name,run});
 const settle=async()=>{for(let i=0;i<10;i++)await Promise.resolve()};
 function fixture() {
   let time=0, reply, pending;
-  const timers=[],messages=[],requests=[],sent=[];
+  const timers=[],messages=[],requests=[],sent=[],timeouts=new Map();
   const channel={readyState:'open',bufferedAmount:0,send:bytes=>sent.push(bytes),close(){this.readyState='closed';this.onclose?.()}};
   const self={location:{origin:'http://localhost:18872'},origin:'http://localhost:18872',postMessage:message=>messages.push(message)};
-  const context={self,URL,performance:{timeOrigin:100000,now:()=>time},Date,AbortController,setTimeout,clearTimeout,queueMicrotask,
+  const context={self,URL,performance:{timeOrigin:100000,now:()=>time},Date,AbortController,queueMicrotask,
+    setTimeout:(action,ms)=>{timeouts.set(action,ms);return action},clearTimeout:action=>timeouts.delete(action),
     setInterval:(action,ms)=>timers.push({action,ms}),fetch:async(url,options)=>{
       requests.push({url,body:JSON.parse(options.body),options});
       const value=reply?await reply(url):null;
@@ -25,6 +26,7 @@ function fixture() {
     frame:{seq,session_id:'s',control_transport:{protocol:transport.protocol,path:'dc',media_attempt:'a'}}});
   publish();
   return {self,channel,requests,messages,sent,publish,frame,setTime:value=>time=value,
+    timeouts,wake:async ms=>{const timer=[...timeouts].find(([,delay])=>delay===ms);assert.ok(timer);timeouts.delete(timer[0]);time+=ms;timer[0]();await settle()},
     reply:value=>reply=value,tick:async()=>{timers.find(t=>t.ms===25).action();await settle()},
     drain:async()=>{timers.find(t=>t.ms===5).action();await settle()},
     view:()=>timers.find(t=>t.ms===100).action(),hold:()=>{reply=()=>new Promise(resolve=>pending=resolve);return value=>pending(value)}};
@@ -36,6 +38,31 @@ test('worker reuses the production factory and forwards exact bytes without gene
   assert.equal(f.requests[0].body.dc_ready,true);assert.equal(f.requests[0].options.credentials,'same-origin');
   f.view();assert.ok(f.messages.some(m=>m.type==='trace'&&m.records[0].execution_context==='dedicated_worker'));
   assert.ok(f.requests.every(r=>!r.url.includes('/intent')),'courier must never renew the input lease');
+});
+test('one publication hint fetches fresh bytes and coalesces with a periodic request already in flight',async()=>{
+  const f=fixture();let seq=1;
+  f.reply(()=>({...f.frame(seq++),next_publication_in_ms:41}));await f.tick();
+  await f.wake(42);
+  assert.deepEqual(f.sent,['UNCHANGED_SIGNED_1','UNCHANGED_SIGNED_2']);
+  assert.equal(f.requests[1].body.last_seen_seq,1);
+  const resolve=f.hold();await f.tick();await f.wake(42);
+  assert.equal(f.requests.length,3,'scheduled fetch overlapped a periodic fetch');
+  resolve(f.frame(3));await settle();
+  assert.equal(f.requests.length,3,'scheduled fetch ran again after the periodic fetch returned the new frame');
+  assert.equal(f.timeouts.size,0,'old servers without a hint must retain the periodic fallback');
+});
+test('publication wakeup respects page expiry, ownership, backpressure, route and error backoff',async()=>{
+  for(const reason of ['expired','replacement','buffered','wss','backoff']) {
+    const f=fixture();f.reply(()=>({...f.frame(1),next_publication_in_ms:12}));await f.tick();
+    if(reason==='expired')f.setTime(190);
+    if(reason==='replacement')f.publish({attempt:'b'});
+    if(reason==='buffered')f.channel.bufferedAmount=2;
+    if(reason==='wss'){f.reply(()=>({protocol:transport.protocol,enabled:true,transport:{epoch:2,path:'wss'}}));await f.tick()}
+    if(reason==='backoff'){f.reply(()=>{throw Error('bridge failure')});await f.tick()}
+    const count=f.requests.length;await f.wake(13);
+    assert.equal(f.requests.length,count,reason);
+    assert.deepEqual(f.sent,['UNCHANGED_SIGNED_1']);
+  }
 });
 test('page publication expiry and delayed HTTP cannot send a cached motion frame',async()=>{
   for(const age of [200,201,-1001]) {

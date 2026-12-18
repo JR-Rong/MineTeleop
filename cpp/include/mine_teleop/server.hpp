@@ -18,6 +18,7 @@
 #include "mine_teleop/core.hpp"
 #include "mine_teleop/detail/native_control_acknowledgement_window.hpp"
 #include "mine_teleop/detail/vehicle_result_latency_window.hpp"
+#include "mine_teleop/detail/control_courier_wakeup.hpp"
 #include "mine_teleop/detail/control_transport.hpp"
 #include "mine_teleop/detail/control_transport_sender.hpp"
 #include "mine_teleop/detail/direct_authority.hpp"
@@ -446,6 +447,9 @@ class DriverConsoleRuntime {
   [[nodiscard]] Json prepare_control_profile(const Json& input);
   [[nodiscard]] Json send_control(const Json& input);
   [[nodiscard]] Json send_control_management(const Json& input);
+  [[nodiscard]] std::shared_ptr<detail::ControlCourierWakeup> courier_wakeup() const {
+    return courier_wakeup_;
+  }
   [[nodiscard]] Json control_transport_bridge(const Json& input, const HttpRequest* request = nullptr);
   [[nodiscard]] Json emergency_stop_bridge(const Json& input);
   [[nodiscard]] bool consume_vehicle_control_result_locked(const Json& result, std::string_view session,
@@ -516,6 +520,7 @@ class DriverConsoleRuntime {
   [[nodiscard]] bool remote_session_is_active(std::string_view session_id, std::string_view token) const;
   TimeSyncStatus refresh_time_sync();
   Json renew_control_authority();
+  void clear_control_session_locked();
   void reset_control_profile_locked();
   [[nodiscard]] Json control_profile_locked() const;
 
@@ -560,6 +565,8 @@ class DriverConsoleRuntime {
   // after the new session store has been initialized.
   mutable std::mutex native_control_update_mutex_;
   std::condition_variable_any native_control_cv_;
+  const std::shared_ptr<detail::ControlCourierWakeup> courier_wakeup_ =
+      std::make_shared<detail::ControlCourierWakeup>();
   detail::SocketWakeup native_control_sender_wakeup_;
   std::atomic<std::uint64_t> native_control_socket_read_wakeups_{0};
   std::atomic<std::uint64_t> native_control_socket_wait_failures_{0};

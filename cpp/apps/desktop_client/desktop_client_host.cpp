@@ -1395,6 +1395,7 @@ struct DesktopClientHost::NativeSessionManager {
 
               bench::Options opts;
               opts.decoder = ctx->decoder;
+              opts.collect_frame_events = false;
               opts.jitter_ms = 30;
               opts.ice_servers = payload.value("ice_servers", ice_servers);
               opts.ice_route_mode = (ctx->ice_policy == "relay")
@@ -1411,6 +1412,7 @@ struct DesktopClientHost::NativeSessionManager {
               }
               if (payload.value("control_transport_capability", "") ==
                   detail::kControlTransportCapability) {
+                opts.courier_wakeup = ctx->runtime->courier_wakeup();
                 opts.control_scope = detail::NativeMediaScope{
                     ctx->session_id, ctx->session_generation, next_neg};
               }
@@ -1486,6 +1488,7 @@ struct DesktopClientHost::NativeSessionManager {
     std::deque<std::string> courier_inbox;
     std::deque<Json> emergency_results;
     std::uint64_t last_emergency_sent_seq = 0;
+    const auto wakeup = ctx->runtime->courier_wakeup();
     auto next_metrics_report = std::chrono::steady_clock::now();
 
     auto bump_rev = [](std::uint64_t& r) {
@@ -1930,7 +1933,9 @@ struct DesktopClientHost::NativeSessionManager {
           }
         }
 
-        std::this_thread::sleep_for(5ms);
+        // Recheck video health, ICE and leases on the existing cadence even
+        // when neither a new command nor a remote result has arrived.
+        wakeup->wait_for(5ms);
       }
     } catch (const std::exception& error) {
       std::lock_guard lock(ctx->mutex);
