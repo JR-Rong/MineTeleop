@@ -1061,8 +1061,8 @@ class Receiver {
       }
       gst_object_unref(display);
     }
-    for (const auto& [name, callback] : {std::pair{"depay", retained_probe<Track, Track::compressed>},
-                                         std::pair{"decoder", retained_probe<Track, Track::raw>}}) {
+    for (const auto& [name, callback] : {std::pair{"depay", &retained_probe<Track, Track::compressed>},
+                                         std::pair{"decoder", &retained_probe<Track, Track::raw>}}) {
       auto* element = gst_bin_get_by_name(GST_BIN(bin), name);
       auto* source = gst_element_get_static_pad(element, "src");
       gst_pad_add_probe(source, GST_PAD_PROBE_TYPE_BUFFER, callback,
