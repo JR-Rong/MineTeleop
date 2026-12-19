@@ -219,7 +219,7 @@ void VehicleMediaRuntime::Impl::on_control_channel_open(GstWebRTCDataChannel* ch
       self->control_service_issue_code = "critical_camera_not_ready";
     }
     self->send_vcu_handshake_status("driver_connected");
-    std::cout << Json({
+    vehicle_log_line({
                      {"event", "vehicle_control_data_channel_open"},
                      {"event_at_utc_ms", self->signaling.now_ms()},
                      {"vehicle_id", self->config.vehicle_id},
@@ -230,8 +230,7 @@ void VehicleMediaRuntime::Impl::on_control_channel_open(GstWebRTCDataChannel* ch
                      {"adapter_ready", adapter_ready},
                      {"critical_cameras_ready", cameras_ready},
                      {"control_inhibited", control_inhibited},
-                 }).dump()
-              << '\n';
+                 });
     bool waiting_for_camera = false;
     {
       std::lock_guard lock(self->control_mutex);
@@ -277,7 +276,7 @@ void VehicleMediaRuntime::Impl::on_control_channel_close(GstWebRTCDataChannel* c
       self->control_service_started = false;
       self->control_service.reset();
     }
-    std::cout << Json({
+    vehicle_log_line({
                      {"event", "vehicle_control_data_channel_closed"},
                      {"event_at_utc_ms", self->signaling.now_ms()},
                      {"vehicle_id", self->config.vehicle_id},
@@ -287,20 +286,18 @@ void VehicleMediaRuntime::Impl::on_control_channel_close(GstWebRTCDataChannel* c
                      {"rejected_commands", self->rejected_control_commands.load()},
                      {"last_received_at_utc_ms", self->last_control_received_at_ms.load()},
                      {"safety_action", "local_full_stop"},
-                 }).dump()
-              << '\n';
+                 });
   }
 
 void VehicleMediaRuntime::Impl::on_control_channel_error(GstWebRTCDataChannel* channel, GError* error, gpointer user_data) {
     auto* self = static_cast<Impl*>(user_data);
-    std::cout << Json({
+    vehicle_log_line({
                      {"event", "vehicle_control_data_channel_error"},
                      {"event_at_utc_ms", self->signaling.now_ms()},
                      {"vehicle_id", self->config.vehicle_id},
                      {"session_id", self->signaling.session_id()},
                      {"error", error == nullptr ? "unknown data channel error" : error->message},
-                 }).dump()
-              << '\n';
+                 });
     on_control_channel_close(channel, user_data);
   }
 
@@ -372,7 +369,7 @@ void VehicleMediaRuntime::Impl::handle_control_message(
           if (result.accepted) invalidate_native_control_trusted_gear_locked();
         }
         send_session_control_profile_status_locked(result);
-        std::cout << Json({
+        vehicle_log_line({
                          {"event", "vehicle_session_control_profile_received"},
                          {"event_at_utc_ms", signaling.now_ms()},
                          {"vehicle_id", config.vehicle_id},
@@ -382,8 +379,7 @@ void VehicleMediaRuntime::Impl::handle_control_message(
                          {"accepted", result.accepted},
                          {"idempotent", result.idempotent},
                          {"reason", result.reason},
-                     }).dump()
-                  << '\n';
+                     });
         return;
       }
       if (message.value("event", "") == "vcu_handshake_command") {
@@ -419,7 +415,7 @@ void VehicleMediaRuntime::Impl::handle_control_message(
           return;
         }
         if (accepted) invalidate_native_control_trusted_gear_locked();
-        std::cout << Json({
+        vehicle_log_line({
                          {"event", "vehicle_vcu_handshake_command"},
                          {"event_at_utc_ms", signaling.now_ms()},
                          {"vehicle_id", config.vehicle_id},
@@ -428,8 +424,7 @@ void VehicleMediaRuntime::Impl::handle_control_message(
                          {"action", action},
                          {"accepted", accepted},
                          {"vcu_handshake", control_service->vcu_handshake_status().to_json()},
-                     }).dump()
-                  << '\n';
+                     });
         send_vcu_handshake_status_locked(
             accepted ? "command_accepted" : "command_rejected");
         return;
@@ -441,7 +436,7 @@ void VehicleMediaRuntime::Impl::handle_control_message(
         // cannot be applied once through each transport.
         const auto rejected_count = ++rejected_control_commands;
         if (rejected_count == 1 || rejected_count % 100 == 0) {
-          std::cout << Json({
+          vehicle_log_line({
                            {"event", "vehicle_control_transport_rejected"},
                            {"event_at_utc_ms", signaling.now_ms()},
                            {"vehicle_id", config.vehicle_id},
@@ -450,8 +445,7 @@ void VehicleMediaRuntime::Impl::handle_control_message(
                            {"transport", transport_name},
                            {"reason", "legacy_data_channel_control_disabled"},
                            {"rejected_commands", rejected_count},
-                       }).dump()
-                    << '\n';
+                       });
         }
         return;
       }
@@ -994,7 +988,7 @@ void VehicleMediaRuntime::Impl::handle_control_message(
         native_control_last_accepted_monotonic_ms =
             control_mutex_acquired_monotonic_ms;
         if (accepted_count == 1 || accepted_count % 100 == 0) {
-          std::cout << Json({
+          vehicle_log_line({
                            {"event", "vehicle_native_control_progress"},
                            {"event_at_utc_ms", received_at_ms},
                            {"vehicle_id", config.vehicle_id},
@@ -1003,8 +997,7 @@ void VehicleMediaRuntime::Impl::handle_control_message(
                            {"transport", transport_name},
                            {"accepted_commands", accepted_count},
                            {"rejected_commands", rejected_control_commands.load()},
-                       }).dump()
-                    << '\n';
+                       });
         }
       } else {
         ++rejected_control_commands;
@@ -1071,7 +1064,7 @@ void VehicleMediaRuntime::Impl::handle_control_message(
           receive_apply_completed_monotonic_ms);
     } catch (const std::exception& error) {
       ++rejected_control_commands;
-      std::cout << Json({
+      vehicle_log_line({
                        {"event", "vehicle_control_message_rejected"},
                        {"event_at_utc_ms", signaling.now_ms()},
                        {"vehicle_id", config.vehicle_id},
@@ -1079,8 +1072,7 @@ void VehicleMediaRuntime::Impl::handle_control_message(
                        {"transport", transport_name},
                        {"reason", "invalid_control_message"},
                        {"error", error.what()},
-                   }).dump()
-                << '\n';
+                   });
     }
   }
 
@@ -1982,14 +1974,13 @@ void VehicleMediaRuntime::Impl::send_vcu_handshake_status_locked(std::string_vie
       }
     } catch (const std::exception& error) {
       invalidate_native_control_trusted_gear_locked();
-      std::cout << Json({
+      vehicle_log_line({
                        {"event", "vehicle_vcu_handshake_status_failed"},
                        {"event_at_utc_ms", signaling.now_ms()},
                        {"vehicle_id", config.vehicle_id},
                        {"session_id", signaling.session_id()},
                        {"error", error.what()},
-                   }).dump()
-                << '\n';
+                   });
     }
   }
 

@@ -3168,6 +3168,7 @@ void test_vehicle_control_command_trace_is_bounded_async_and_timed() {
           producer.find("enqueue_control_trace(std::move(record))") != std::string::npos &&
           producer.find("bounded_control_trace_text") != std::string::npos &&
           producer.find("std::cout") == std::string::npos &&
+          producer.find("vehicle_log_line(") == std::string::npos &&
           producer.find("write_control_trace_batch_line") == std::string::npos &&
           producer.find("control_token") == std::string::npos,
       "control callback trace producer can write output, leak a token, or throw");
@@ -3198,6 +3199,9 @@ void test_vehicle_control_command_trace_is_bounded_async_and_timed() {
           worker.find("\"dropped_total\"") != std::string::npos &&
           worker.find("\"final\"") != std::string::npos,
       "trace worker does not batch by time/size or expose loss accounting");
+  expect(
+      source.find("std::cout <<") == std::string::npos,
+      "vehicle output can interleave a JSON record and its newline with another thread");
   expect(
       trace_output.find("kControlTraceBatchLineMaxBytes") != std::string::npos &&
           trace_output.find("std::osyncstream output(std::cout)") != std::string::npos &&

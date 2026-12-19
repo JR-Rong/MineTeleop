@@ -332,8 +332,7 @@ void VehicleMediaRuntime::Impl::emit_diagnostic(
     details["session_id"] = signaling.session_id();
     details["operator_action"] = operator_action;
     if (!error.empty()) details["error"] = error;
-    std::lock_guard lock(diagnostic_mutex);
-    std::cout << details.dump() << std::endl;
+    vehicle_log_line(details, true);
   }
 
 [[nodiscard]] std::string VehicleMediaRuntime::Impl::current_pipeline_error() const {
@@ -1477,12 +1476,11 @@ Json VehicleMediaRuntime::Impl::run(int frame_count, int duration_ms, int captur
           true);
       throw;
     }
-    std::cout << Json({
+    vehicle_log_line({
                      {"event", "vehicle_media_waiting_for_session"},
                      {"vehicle_id", config.vehicle_id},
                      {"poll_interval_ms", config.runtime.teleop_poll_interval_ms},
-                 }).dump()
-              << std::endl;
+                 }, true);
     const auto session_deadline = signaling.now_ms() + 5000;
     while (true) {
       check_stop();
@@ -1688,13 +1686,13 @@ Json VehicleMediaRuntime::Impl::run(int frame_count, int duration_ms, int captur
               {"time_sync", signaling.time_sync_status().to_json()},
               {"lanes", lane_metrics(std::max<std::int64_t>(1, signaling.now_ms() - attempt_started))}};
           if (steady_now_ms() >= next_media_log_monotonic_ms) {
-            std::cout << Json({
+            vehicle_log_line({
                 {"event", "vehicle_media_status"},
                 {"event_at_utc_ms", signaling.now_ms()},
                 {"event_at_monotonic_ms", steady_now_ms()},
                 {"vehicle_id", config.vehicle_id},
                 {"session_id", signaling.session_id()},
-                {"status", status}}).dump() << '\n';
+                {"status", status}});
             next_media_log_monotonic_ms = steady_now_ms() + 5000;
           }
           queue_signal(
