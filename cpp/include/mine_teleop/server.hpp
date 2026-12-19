@@ -647,6 +647,7 @@ class DriverConsoleRuntime {
   Json control_transport_latest_dc_;
   NativeControlIntentSample control_transport_latest_dc_sample_;
   std::int64_t control_transport_latest_dc_at_ms_{0};
+  std::uint64_t unfetched_dc_trace_generation_{0};  // Cleared on first handoff or retirement trace.
   detail::NativeControlAcknowledgementWindow control_dc_ack_window_;
   detail::NativeControlAckRecovery control_dc_ack_recovery_;
   std::uint64_t control_dc_last_ack_seq_{0};

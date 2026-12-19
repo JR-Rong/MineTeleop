@@ -893,12 +893,38 @@ Json DriverConsoleRuntime::control_transport_bridge(const Json& input, const Htt
   const auto valid_for_ms = detail::native_control_publication_valid_for_ms(
       control_transport_latest_dc_sample_, current_input, age, allowance, native_control_intent_.lease_ms());
   if (control_transport_dc_ready_ && dc_send_ready &&
-      control_transport_sender_.owns_dc_publication(control_transport_latest_dc_) && valid_for_ms > 0 &&
+      control_transport_sender_.owns_dc_publication(control_transport_latest_dc_) &&
       control_transport_latest_dc_.value("seq", std::uint64_t{0}) > last_seen &&
       control_transport_latest_dc_.value("bridge_owner", "") == owner &&
       control_transport_latest_dc_.value("bridge_ui_epoch", std::uint64_t{0}) == ui_epoch) {
-    frame = control_transport_latest_dc_;
-    frame.erase("bridge_owner"); frame.erase("bridge_ui_epoch");
+    const auto& published = control_transport_latest_dc_sample_;
+    if (valid_for_ms > 0) {
+      frame = control_transport_latest_dc_;
+      frame.erase("bridge_owner"); frame.erase("bridge_ui_epoch");
+      unfetched_dc_trace_generation_ = 0;
+    } else if (native_control_trace_ && unfetched_dc_trace_generation_ != 0 &&
+        unfetched_dc_trace_generation_ == required_uint64(input, "source_control_session_generation") &&
+        control_transport_sender_.attempt() == attempt && current_input.fresh && !current_input.requires_fresh_input &&
+        !current_input.intent.estop && current_input.intent.intent_seq > published.intent.intent_seq) {
+      // Replay only the old operator input on a copy. Every other gate, including
+      // video revisions and both leases, must still pass at the time of this fetch.
+      auto prior = current_input;
+      prior.intent.intent_seq = published.intent.intent_seq;
+      prior.intent.gear = published.intent.gear;
+      prior.intent.steering = published.intent.steering;
+      prior.intent.throttle = published.intent.throttle;
+      prior.intent.brake = published.intent.brake;
+      prior.intent.operator_input_held = published.intent.operator_input_held;
+      if (detail::native_control_publication_valid_for_ms(
+              published, prior, age, allowance, native_control_intent_.lease_ms()) > 0) {
+        native_control_trace_->enqueue({{"stage", "dc_publication_retired_no_io"}, {"trace_session_id", session},
+            {"session_generation", unfetched_dc_trace_generation_}, {"media_attempt", attempt}, {"ui_control_epoch", ui_epoch},
+            {"seq", control_transport_latest_dc_.at("seq")}, {"intent_seq", published.intent.intent_seq},
+            {"superseding_intent_seq", current_input.intent.intent_seq}, {"last_seen_seq", last_seen},
+            {"publication_age_ms", age}, {"event_monotonic_ms", now}});
+        unfetched_dc_trace_generation_ = 0;
+      }
+    }
   }
   Json statuses = Json::array();
   for (const auto& status : control_transport_pending_status_)
@@ -1626,6 +1652,7 @@ bool DriverConsoleRuntime::send_native_control_sample(std::stop_token stop) {
         control_transport_latest_dc_["bridge_owner"] = sample.owner_ui_instance_id;
         control_transport_latest_dc_["bridge_ui_epoch"] = sample.ui_control_epoch;
         control_transport_latest_dc_at_ms_ = send_started_monotonic_ms;
+        if (native_control_trace_) unfetched_dc_trace_generation_ = generation;
         control_dc_ack_window_.note_sent(sequence, send_started_monotonic_ms);
         courier_wakeup_->notify();
       } else {
