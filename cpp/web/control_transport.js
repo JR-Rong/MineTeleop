@@ -150,20 +150,39 @@
     const trace = value => { try { onTrace(value); } catch (_) {} };
     const statuses = new Map();
     const scopeKey = value => JSON.stringify([value.session, value.generation, value.ui, value.uiEpoch, value.attempt]);
+    let publicationTimer;
+    function selectScope(nextKey) {
+      if (key === nextKey) return;
+      clearTimeout(publicationTimer);
+      key = nextKey; lastSeen = revision = 0; results.length = 0; negotiated = false; epoch = 0; feedback = {}; statuses.clear();
+    }
+    // One wakeup per sent DC frame. A periodic fetch or feedback may get the
+    // next publication first. Never keep frame bytes or retry a send here.
+    function anticipatePublication(delay) {
+      clearTimeout(publicationTimer);
+      if (!negotiated || path !== 'dc' || !Number.isSafeInteger(delay) || delay <= 0 || delay > 1000) return;
+      const captured = key, sent = lastSeen, route = epoch;
+      // The native publication clock is truncated to whole milliseconds.
+      // Allow one tick for rounding so we do not poll just before dispatch.
+      publicationTimer = setTimeout(() => notifyPending(() => onPending(() => {
+        const current = scope();
+        return current?.ready && scopeKey(current) === captured && negotiated &&
+          path === 'dc' && epoch === route && lastSeen === sent && canSend();
+      })), delay + 1);
+    }
     const notify = () => {
       const captured = key;
       notifyPending(() => onPending(() => { const current = scope(); return current && scopeKey(current) === captured; }));
     };
     function receive(message, rawJson) {
       const current = scope();
-      if (current && key !== scopeKey(current)) { key = scopeKey(current); lastSeen = revision = 0; results.length = 0; negotiated = false; epoch = 0; feedback = {}; statuses.clear(); }
+      if (current) selectScope(scopeKey(current));
       if (current && message?.protocol === protocol && message.event === 'vehicle_control_status') {
         const stamp = message.feedback_transport, kind = message.status?.event;
         if (message.session_id !== current.session || stamp?.protocol !== feedbackProtocol || stamp.media_attempt !== current.attempt ||
             !Number.isSafeInteger(stamp.epoch) || stamp.epoch <= 0 || stamp.epoch < (feedback.epoch || 0) || stamp.epoch > (feedback.epoch || 0) + 1 ||
             !['vehicle_telemetry','vcu_handshake_status','session_control_profile_status','control_command_rejected'].includes(kind) ||
             !Number.isSafeInteger(message.status.control_status_seq) || message.status.control_status_seq <= 0) return false;
-        if (key !== scopeKey(current)) { key = scopeKey(current); lastSeen = revision = 0; results.length = 0; negotiated = false; epoch = 0; feedback = {}; statuses.clear(); }
         const old = statuses.get(kind)?.message;
         if (!old || stamp.epoch > old.feedback_transport.epoch || (stamp.epoch === old.feedback_transport.epoch && message.status.control_status_seq > old.status.control_status_seq)) {
           const raw = typeof rawJson === 'string' && rawJson.length <= 64 * 1024 ? rawJson : null;
@@ -174,7 +193,6 @@
       if (!current || message?.protocol !== protocol || message.event !== 'vehicle_control_result' ||
           message.session_id !== current.session || !Number.isSafeInteger(message.command_seq) || message.command_seq <= 0 ||
           !Number.isSafeInteger(message.result_seq) || message.result_seq <= 0) return false;
-      if (key !== scopeKey(current)) { key = scopeKey(current); lastSeen = revision = 0; results.length = 0; negotiated = false; epoch = 0; feedback = {}; statuses.clear(); }
       if (message.emergency_stop) return false;
       const explicitZero = value => value?.feedback_transport?.epoch === 0 && value.feedback_transport.state === 'uninitialized' &&
         value.feedback_transport.protocol === feedbackProtocol && value.feedback_transport.from_epoch === 0 && value.feedback_transport.path === 'wss' &&
@@ -207,7 +225,7 @@
       if (busy) return;
       if (!current || !current.session || !current.attempt || !current.ui || current.uiEpoch <= 0) return;
       const capturedKey = scopeKey(current);
-      if (key !== capturedKey) { key = capturedKey; lastSeen = revision = 0; results.length = 0; negotiated = false; epoch = 0; feedback = {}; statuses.clear(); }
+      selectScope(capturedKey);
       const sentEntry = results[0], sentResult = sentEntry?.message, sentResultReceivedAt = sentEntry?.receivedAt,
         sentStatusEntries = [...statuses.values()], sentStatuses = sentStatusEntries.map(entry => entry.message),
         hasStatusRaw = sentStatusEntries.some(entry => typeof entry.raw === 'string'), started = now(); busy = true;
@@ -257,6 +275,7 @@
         }
         try {
           const outcome = send(frame, response.frame_json);
+          if (outcome === true) notifyPending(() => anticipatePublication(response.next_publication_in_ms));
           trace({stage:outcome === true ? 'dc_command_sent' : 'dc_command_not_sent',session_id:current.session,
             seq:frame.seq,intent_seq:frame.intent_seq,epoch:frame.control_transport.epoch,
             reason:outcome === true ? 'data_channel_send_returned' : outcome?.reason || 'send_not_confirmed',

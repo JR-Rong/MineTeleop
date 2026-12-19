@@ -8,6 +8,7 @@
 #include <chrono>
 #include <deque>
 #include <filesystem>
+#include <fstream>
 #include <future>
 #include <cstdlib>
 #include <atomic>
@@ -23,6 +24,17 @@ namespace mine_teleop {
 // Inspect an unfetched native publication and inject a recovery observation
 // while holding the real transport mutex. Sending/fallback/bridge stay real.
 struct DriverConsoleTransportTestAccess {
+  static std::uint64_t publish_once(DriverConsoleRuntime& runtime) {
+    // Drive the real sender synchronously so another tick cannot overwrite
+    // the frame between publication, input change and the courier's fetch.
+    if (runtime.native_control_sender_.joinable()) {
+      runtime.native_control_sender_.request_stop();
+      runtime.native_control_sender_.join();
+    }
+    if (!runtime.send_native_control_sample()) throw std::runtime_error("manual DC publication failed");
+    std::lock_guard lock(runtime.control_signaling_websocket_mutex_);
+    return runtime.control_transport_latest_dc_.at("seq").get<std::uint64_t>();
+  }
   static bool clock_does_not_wait_for_transport(DriverConsoleRuntime& runtime) {
     std::unique_lock signal_lock(runtime.signaling_websocket_mutex_);
     std::unique_lock control_lock(runtime.control_signaling_websocket_mutex_);
@@ -185,7 +197,8 @@ struct Fixture {
   std::unique_ptr<NativeControlCourier> native_courier;
   std::deque<std::string> courier_receipts;
   explicit Fixture(bool direct = false, bool feedback = false, bool product = false,
-      std::string mode = "p2p_preferred", bool defer_owner = false, bool transient = false, bool tick_vehicle = false)
+      std::string mode = "p2p_preferred", bool defer_owner = false, bool transient = false, bool tick_vehicle = false,
+      const std::filesystem::path& trace_path = {})
       : vehicle_name("transport-vehicle"),
         feedback_enabled(feedback), direct_enabled(direct), transient_hold(transient) {
     drain_backlog = transient || tick_vehicle;
@@ -205,7 +218,8 @@ struct Fixture {
     generation = online.at("connection_generation").get<std::uint64_t>();
     auto driver_config = product ? load_driver_config("configs/driver-console.dev.yaml") : DriverConfig{};
     driver_config.control_transport_mode = std::move(mode);
-    driver_config.browser_event_log_path.clear();
+    driver_config.browser_event_log_path = trace_path;
+    driver_config.control_trace_commands = !trace_path.empty();
     driver_config.enable_experimental_control_transport = !product;
     driver_config.driver_id = "transport-driver"; driver_config.signaling_url = base;
     dc_network_path = direct_enabled ? "p2p" : "unknown";
@@ -734,7 +748,7 @@ void product_recovery_withdraws_unfetched_motion() {
             !transport().at("selecting").get<bool>()) break;
       }
       expect(transport().at("path") == "dc" && !transport().at("qualifying").get<bool>(), "DC not qualified");
-      Json pending;
+      Json pending, request;
       // A qualified status can precede a sender-thread route-boundary rearm.
       // Re-establish neutral with live receipts before each bounded attempt.
       // If the motion sample races that rearm, resume pumping before the actual
@@ -746,6 +760,7 @@ void product_recovery_withdraws_unfetched_motion() {
         f.requested_throttle = 0.0; f.input();
         deadline = steady() + 150;
         while (steady() < deadline) f.pump(true);
+        request = f.scope(true);
         f.input(); f.requested_throttle = 0.4; f.input();
         deadline = steady() + 120;
         while (steady() < deadline && pending.is_null()) {
@@ -753,32 +768,31 @@ void product_recovery_withdraws_unfetched_motion() {
           if (pending.is_null()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
       }
-      expect(pending.is_object(), "no unfetched nonzero native publication; cause=" + std::to_string(cause) +
-          "; native=" + f.driver->status().at("native_control").dump());
+      if (!pending.is_object()) throw std::runtime_error("no unfetched nonzero native publication; cause=" +
+          std::to_string(cause) + "; native=" + f.driver->status().at("native_control").dump());
       expect(pending.at("frame").at("seq").get<std::uint64_t>() > f.last_dc_seq, "pending frame was already consumed");
-      // The hosted runner can deschedule the sender for longer than one tick.
-      // Wait for the real transition, but only count an attempt if the original
-      // publication is still live; expiry must never substitute for withdrawal.
+      // Inspect only the transport state while the original frame is live.
+      // Full status snapshots and diagnostic dumps can block on unrelated locks.
       deadline = steady() + 1000;
-      while (steady() < deadline && transport().at("path") == "dc") std::this_thread::sleep_for(std::chrono::milliseconds(1));
-      const auto withdrawn = transport();
-      expect(withdrawn.at("path") == "wss", "recovery did not withdraw DC; cause=" +
-          std::to_string(cause) + "; elapsed_ms=" +
-          std::to_string(steady() - pending.at("injected_at").get<std::int64_t>()) +
-          "; pending_seq=" + std::to_string(pending.at("frame").at("seq").get<std::uint64_t>()) +
-          "; published_at=" + std::to_string(pending.at("published_at").get<std::int64_t>()) +
-          "; injected_at=" + std::to_string(pending.at("injected_at").get<std::int64_t>()) +
-          "; native=" + f.driver->status().at("native_control").dump());
-      // No WSS select has been delivered to the vehicle. Neither expiry nor
-      // replay rejection may hide a stale publication at this boundary.
-      if (steady() - pending.at("published_at").get<std::int64_t>() >= kNativeBridgePublicationMaxAgeMs) {
-        note_fixture_retry("product_recovery_withdraws_unfetched_motion", run + 1,
-            "publication_expired_before_withdrawal_check cause=" + std::to_string(cause));
-        continue;
+      while (!DriverConsoleTransportTestAccess::retired(*f.driver)) {
+        if (steady() >= deadline) throw std::runtime_error("recovery did not retire DC; cause=" +
+            std::to_string(cause) + "; pending_seq=" + pending.at("frame").at("seq").dump() +
+            "; native=" + f.driver->status().at("native_control").dump());
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
       }
       expect(f.fence.path() == ControlPath::DataChannel, "vehicle already received fallback select");
-      expect(f.bridge(f.scope(true)).at("frame_json").is_null(), "bridge returned retired nonzero DC publication");
+      const auto response = f.bridge(request);
+      const auto age = steady() - pending.at("published_at").get<std::int64_t>();
+      expect(response.at("frame_json").is_null(), "bridge returned retired nonzero DC publication");
       expect(DriverConsoleTransportTestAccess::retired(*f.driver), "fallback retained DC publication or ACK state");
+      // A null fetch after expiry does not prove the live frame was withdrawn.
+      if (age >= kNativeBridgePublicationMaxAgeMs) {
+        note_fixture_retry("product_recovery_withdraws_unfetched_motion", run + 1,
+            "publication_expired_at_fetch cause=" + std::to_string(cause) + " age_ms=" + std::to_string(age) +
+            " injection_age_ms=" + std::to_string(pending.at("injected_at").get<std::int64_t>() -
+                pending.at("published_at").get<std::int64_t>()));
+        continue;
+      }
       verified_live_withdrawal = true;
     }
     expect(verified_live_withdrawal, "could not observe a live publication withdrawal; cause=" + std::to_string(cause));
@@ -919,8 +933,7 @@ void product_cloud_only_never_trials_dc() {
   expect(state.at("epoch").get<std::uint64_t>() > 0 && state.at("path") == "wss" && fixture.dc_commands == 0 && fixture.wss_commands > 0,
       "cloud_only product configuration trialled direct commands");
 }
-void integration() {
-  Fixture fixture;
+void qualify_dc(Fixture& fixture) {
   const auto deadline = steady() + 10000;
   bool qualified = false;
   while (steady() < deadline) {
@@ -929,6 +942,50 @@ void integration() {
     if (state.at("path") == "dc" && !state.at("selecting").get<bool>() && !state.at("qualifying").get<bool>()) { qualified = true; break; }
   }
   expect(qualified && fixture.dc_commands >= 3 && fixture.wss_commands >= 3, "real native producer did not qualify the faster simulated DC path");
+}
+void trace_unfetched_dc_retirement() {
+  const auto path = std::filesystem::temp_directory_path() / ("dc-retirement-" + random_token() + ".jsonl");
+  Fixture fixture(false, false, false, "p2p_preferred", false, false, false, path);
+  qualify_dc(fixture);
+  fixture.input();
+  const auto request = fixture.scope(true);
+  auto publish = [&] { return DriverConsoleTransportTestAccess::publish_once(*fixture.driver); };
+  auto fetch = [&] { return fixture.bridge(request).at("frame"); };
+  const auto handed_off = publish();
+  expect(fetch().at("seq") == handed_off, "first DC publication was not delivered");
+  fixture.input();
+  expect(fetch().is_null(), "stale last_seen_seq replayed a retired frame");
+  const auto retired = publish();
+  const auto old_intent = fixture.intent_seq;
+  fixture.requested_throttle = 0.12;
+  fixture.input();
+  expect(fetch().is_null() && fetch().is_null(), "superseded DC publication escaped through a repeated fetch");
+  expect(publish() > retired, "missing DC publication before video fault");
+  fixture.video_ready = fixture.video_sample_healthy = false;
+  ++fixture.video_bad_revision;
+  fixture.input();
+  expect(fetch().is_null(), "video change did not invalidate the DC publication");
+  fixture.driver.reset();  // Flush the asynchronous trace before reading it.
+  Json events = Json::array();
+  std::ifstream log(path);
+  for (std::string line; std::getline(log, line); ) {
+    const auto record = Json::parse(line);
+    if (record.value("event", "") != "driver_native_control_trace_batch") continue;
+    for (const auto& command : record.at("details").at("commands"))
+      if (command.value("stage", "") == "dc_publication_retired_no_io" && command.at("seq") >= handed_off)
+        events.push_back(command);
+  }
+  log.close();
+  std::filesystem::remove(path);
+  expect(events.size() == 1 && events[0].at("trace_session_id") == fixture.session && events[0].at("seq") == retired &&
+      events[0].at("intent_seq") == old_intent && events[0].at("superseding_intent_seq") == old_intent + 1 &&
+      events[0].at("last_seen_seq") == fixture.last_dc_seq && events[0].at("publication_age_ms") < kNativeBridgePublicationMaxAgeMs,
+      "DC retirement trace was missing, duplicated or attributed to an already delivered frame or video fault");
+}
+void integration() {
+  trace_unfetched_dc_retirement();
+  Fixture fixture;
+  qualify_dc(fixture);
   expect(fixture.driver->status().dump().find(fixture.signing_key) == std::string::npos, "native status exposed signing material");
   auto retired = fixture.scope(true); retired["ui_control_epoch"] = 0;
   bool rejected = false; try { static_cast<void>(fixture.driver->control_transport_bridge(retired)); } catch (const std::exception&) { rejected = true; }
@@ -1451,8 +1508,12 @@ void drive_until_motion(Fixture& fixture, bool expect_negotiated) {
       { std::lock_guard lock(fixture.car_mutex); fixture.vehicle->set_control_braking_wait(false, utc(), ControlRecoveryCause::ControlLink); }
       released = true;
     }
-    // The vehicle re-arms on an accepted neutral command; pressing before that is rejected as degraded_neutral_required.
-    if (released && !pressed && !view.timing.value("control_braking_wait", true) && !view.timing.value("rearm_required", true)) {
+    // The selection receipt can invalidate the driver's last neutral input
+    // after the vehicle has re-armed. Keep refreshing neutral until the
+    // driver also reports that it can accept the first press.
+    if (released && !pressed && !view.timing.value("control_braking_wait", true) &&
+        !view.timing.value("rearm_required", true) &&
+        !fixture.last_received_payload.value("intent_requires_fresh_input", true)) {
       fixture.requested_throttle = 0.4; fixture.input(); pressed = true;
     }
     if (pressed && !view.timing.value("control_braking_wait", true) && view.output.throttle_feedback > 0.0 &&

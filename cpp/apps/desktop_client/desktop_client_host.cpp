@@ -1395,6 +1395,7 @@ struct DesktopClientHost::NativeSessionManager {
 
               bench::Options opts;
               opts.decoder = ctx->decoder;
+              opts.collect_frame_events = false;
               opts.jitter_ms = 30;
               opts.ice_servers = payload.value("ice_servers", ice_servers);
               opts.ice_route_mode = (ctx->ice_policy == "relay")
@@ -1411,6 +1412,7 @@ struct DesktopClientHost::NativeSessionManager {
               }
               if (payload.value("control_transport_capability", "") ==
                   detail::kControlTransportCapability) {
+                opts.courier_wakeup = ctx->runtime->courier_wakeup();
                 opts.control_scope = detail::NativeMediaScope{
                     ctx->session_id, ctx->session_generation, next_neg};
               }
@@ -1486,6 +1488,7 @@ struct DesktopClientHost::NativeSessionManager {
     std::deque<std::string> courier_inbox;
     std::deque<Json> emergency_results;
     std::uint64_t last_emergency_sent_seq = 0;
+    const auto wakeup = ctx->runtime->courier_wakeup();
     auto next_metrics_report = std::chrono::steady_clock::now();
 
     auto bump_rev = [](std::uint64_t& r) {
@@ -1930,7 +1933,9 @@ struct DesktopClientHost::NativeSessionManager {
           }
         }
 
-        std::this_thread::sleep_for(5ms);
+        // Recheck video health, ICE and leases on the existing cadence even
+        // when neither a new command nor a remote result has arrived.
+        wakeup->wait_for(5ms);
       }
     } catch (const std::exception& error) {
       std::lock_guard lock(ctx->mutex);
@@ -2189,6 +2194,7 @@ DesktopClientHost::DesktopClientHost(
     DesktopClientOptions options,
     VideoLayoutCallback layout_callback)
     : options_(std::move(options)),
+      wifi_streaming_(!options_.smoke_test),
       native_manager_(std::make_unique<NativeSessionManager>()),
       layout_callback_(std::move(layout_callback)) {
   if (options_.executable_path.empty()) {
@@ -2251,7 +2257,8 @@ DesktopClientHost::DesktopClientHost(
       [this](const HttpRequest& request) { return handle_http(request); },
       8 * 1024 * 1024,
       SimpleHttpServer::WebSocketHandler{},
-      HttpConnectionPolicy::BoundedKeepAlive);
+      effective_video_backend_ == DesktopVideoBackend::NativeSublayer && options_.native_receiver_compiled
+          ? HttpConnectionPolicy::BoundedNativeDesktop : HttpConnectionPolicy::BoundedKeepAlive);
 }
 
 DesktopClientHost::~DesktopClientHost() {
@@ -2313,6 +2320,7 @@ Json DesktopClientHost::capabilities_json() const {
   return Json{
       {"desktop_native_shell", true},
       {"platform", platform_name()},
+      {"wifi_streaming_mode", wifi_streaming_.status()},
       {"video_backend", std::string(to_string(effective_video_backend_))},
       {"requested_video_backend", std::string(to_string(options_.video_backend))},
       {"native_receiver_compiled", options_.native_receiver_compiled},

@@ -38,7 +38,8 @@ SimpleHttpServer::SimpleHttpServer(
   if (host_.empty()) throw std::invalid_argument("HTTP host must not be empty");
   if (!handler_) throw std::invalid_argument("HTTP handler is required");
   if (max_body_bytes_ == 0) throw std::invalid_argument("HTTP max body size must be positive");
-  if (connection_policy_ == HttpConnectionPolicy::BoundedKeepAlive && websocket_handler_)
+  if (websocket_handler_ && (connection_policy_ == HttpConnectionPolicy::BoundedKeepAlive ||
+                             connection_policy_ == HttpConnectionPolicy::BoundedNativeDesktop))
     throw std::invalid_argument("persistent HTTP cannot share a websocket listener");
 }
 
@@ -95,7 +96,9 @@ void SimpleHttpServer::open_listener() {
 }
 
 void SimpleHttpServer::serve_client(SocketHandle client_fd) const {
-  bool persistence = connection_policy_ == HttpConnectionPolicy::BoundedKeepAlive;
+  const bool native_desktop = connection_policy_ == HttpConnectionPolicy::BoundedNativeDesktop;
+  bool persistence = native_desktop || connection_policy_ == HttpConnectionPolicy::BoundedKeepAlive;
+  bool final_snapshot = false;
   const bool time_probes = connection_policy_ == HttpConnectionPolicy::BoundedTimeProbes;
   const auto enable_idle_timeout = [&] {
 #if defined(_WIN32)
@@ -116,7 +119,7 @@ void SimpleHttpServer::serve_client(SocketHandle client_fd) const {
     bool keep_alive = false;
     bool request_parsed = false;
     try {
-      auto request = parse_request(client_fd, max_body_bytes_, wire, persistence || time_probes);
+      auto request = parse_request(client_fd, final_snapshot ? 0 : max_body_bytes_, wire, persistence || time_probes);
       request_parsed = true;
       request.peer_address = socket_peer_address(client_fd);
       if (time_probes) {
@@ -130,12 +133,16 @@ void SimpleHttpServer::serve_client(SocketHandle client_fd) const {
       if (websocket_handler_ && websocket_handler_(client_fd, request)) return;
       const auto connection = request.headers.find("connection");
       const auto connection_value = connection == request.headers.end() ? std::string{} : lower(connection->second);
+      if (final_snapshot && (request.method != "GET" || request.path != "/api/desktop/native-state" ||
+          request.http_version != "HTTP/1.1" || request.headers.contains("upgrade") ||
+          (!connection_value.empty() && connection_value != "keep-alive" && connection_value != "close") ||
+          !wire.empty() || http_input_pending(client_fd))) return;
       bool close_requested = false;
       std::istringstream tokens(connection_value);
       for (std::string token; std::getline(tokens, token, ',');)
         if (trim(std::move(token)) == "close") close_requested = true;
       response = handler_(request);
-      keep_alive = persistence && request.http_version == "HTTP/1.1" && !close_requested &&
+      keep_alive = persistence && !final_snapshot && request.http_version == "HTTP/1.1" && !close_requested &&
           count + 1 < max_requests && wire.empty() && !http_input_pending(client_fd);
     } catch (const HttpPeerDisconnected& error) {
       if (persistence) return;
@@ -152,12 +159,17 @@ void SimpleHttpServer::serve_client(SocketHandle client_fd) const {
       response = ServerResponse::json(500, {{"error", error.what()}});
       keep_alive = false;
     }
+    if (final_snapshot && !request_parsed) return;
     try { send_http_response(client_fd, response, keep_alive); }
     catch (const std::exception&) { return; }
     if (!keep_alive) return;
-    // Catch requests that arrived between the pre-send check and completion of
-    // the response; they cannot be assigned a trustworthy fresh receive time.
-    if (http_input_pending(client_fd)) return;
+    // A fast reader can reuse the connection before send() returns. Pending
+    // bytes have no trusted input time. Only a final, bodyless desktop state
+    // read may proceed, with the same strict framing and no further reuse.
+    if (http_input_pending(client_fd)) {
+      if (!native_desktop) return;
+      final_snapshot = true;
+    }
   }
 }
 

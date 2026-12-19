@@ -65,6 +65,17 @@ namespace media_internal {
 
 inline constexpr bool kBenchExperimentsCompiled = MINE_TELEOP_BENCH_EXPERIMENTS != 0;
 
+// Commit each record and its newline together, including when the runtime
+// relay requests a flush after every write. Trace batches use the same sink.
+inline void vehicle_log_line(const Json& record, bool flush = false, std::ostream& sink = std::cout) {
+  std::osyncstream line(sink);
+  line << record.dump() << '\n';
+  if (flush || (sink.flags() & std::ios::unitbuf)) {
+    line.rdbuf()->set_emit_on_sync(true);
+    line.flush();
+  }
+}
+
 constexpr auto kNativeControlWatchdogInterval = std::chrono::milliseconds(50);
 constexpr auto kNativeControlWebSocketConnectTimeout = std::chrono::milliseconds(1000);
 constexpr auto kNativeControlWebSocketReceiveTimeout = std::chrono::milliseconds(100);
@@ -107,16 +118,6 @@ inline std::string pipeline_identifier(std::string_view value) {
     result.push_back(std::isalnum(character) ? static_cast<char>(character) : '_');
   }
   if (result.empty() || std::isdigit(static_cast<unsigned char>(result.front()))) result.insert(result.begin(), '_');
-  return result;
-}
-
-inline std::string quote_pipeline(std::string_view value) {
-  std::string result{"\""};
-  for (const auto character : value) {
-    if (character == '\\' || character == '"') result.push_back('\\');
-    result.push_back(character);
-  }
-  result.push_back('"');
   return result;
 }
 
@@ -513,7 +514,6 @@ struct VehicleMediaRuntime::Impl {
   std::string pipeline_error_stage;
   std::string pipeline_operator_action;
   bool pipeline_error_retryable{false};
-  mutable std::mutex diagnostic_mutex;
   EncoderCandidate active_candidate{EncoderBackend::Nvenc, VideoCodec::H265};
   std::int64_t started_ms{0};
   std::uint64_t gstreamer_warning_count{0};

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "mine_teleop/bench/native_control_mailbox.hpp"
+#include "mine_teleop/detail/control_courier_wakeup.hpp"
 #define GST_USE_UNSTABLE_API
 #include <gst/webrtc/webrtc.h>
 #include <gio/gio.h>
@@ -25,9 +26,11 @@ class NativeControlChannel {
     gulong open_handler{}, close_handler{}, error_handler{}, message_handler{};
   };
   struct State {
-    explicit State(NativeMediaScope value) : scope(std::move(value)), mailbox(scope) {}
+    State(NativeMediaScope value, std::shared_ptr<ControlCourierWakeup> signal)
+        : scope(std::move(value)), mailbox(scope), wakeup(std::move(signal)) {}
     NativeMediaScope scope;
     NativeControlMailbox mailbox;
+    const std::shared_ptr<ControlCourierWakeup> wakeup;
     std::mutex mutex;
     std::mutex send_mutex;
     GstWebRTCDataChannel* channel{};  // non-owning; held by candidates
@@ -90,7 +93,8 @@ class NativeControlChannel {
     if (value) {
       std::size_t length = 0;
       while (length <= 64 * 1024 && value[length]) ++length;
-      static_cast<void>(state->mailbox.receive(state->scope, std::string_view(value, length)));
+      if (state->mailbox.receive(state->scope, std::string_view(value, length)) && state->wakeup)
+        state->wakeup->notify();
     }
     else state->mailbox.retire();
   }
@@ -103,8 +107,9 @@ class NativeControlChannel {
     return {send_attempted_.load(), send_queued_.load(), send_buffered_.load(),
             send_unavailable_.load(), send_errors_.load()};
   }
-  NativeControlChannel(GstElement* peer, NativeMediaScope scope)
-      : state_(std::make_shared<State>(std::move(scope))) {
+  NativeControlChannel(GstElement* peer, NativeMediaScope scope,
+                       std::shared_ptr<ControlCourierWakeup> wakeup = {})
+      : state_(std::make_shared<State>(std::move(scope), std::move(wakeup))) {
     if (!peer || !GST_IS_ELEMENT(peer)) throw std::invalid_argument("invalid WebRTC peer");
     peer_ = GST_ELEMENT(gst_object_ref(peer));
     // on-data-channel is too late to guarantee observation of early messages.

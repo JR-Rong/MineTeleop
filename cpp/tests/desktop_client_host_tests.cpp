@@ -134,6 +134,14 @@ void test_host_console_3d_assets_and_native_bridge_sync() {
 
   const auto caps = http.get_json(host.origin() + "/api/desktop/capabilities");
   expect(caps.value("desktop_native_shell", false), "desktop_native_shell capability missing");
+  const auto& wlan = caps.at("wifi_streaming_mode");
+  expect(wlan.at("api_available").is_boolean() && wlan.at("error_code").is_number_unsigned() &&
+             wlan.at("connected_interfaces").is_number_unsigned() &&
+             wlan.at("enabled_interfaces").is_number_unsigned() &&
+             wlan.at("background_scan_disabled_interfaces").is_number_unsigned() &&
+             wlan.at("enabled_interfaces") <= wlan.at("connected_interfaces") &&
+             wlan.at("background_scan_disabled_interfaces") <= wlan.at("connected_interfaces"),
+      "desktop WLAN status did not match the connected adapter counts");
   expect(caps.value("video_backend", "") == "native", "effective video_backend mismatch");
   expect(caps.value("scene_3d_available", false), "scene_3d_available capability false");
 

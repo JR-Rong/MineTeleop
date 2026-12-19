@@ -74,6 +74,32 @@ using namespace mine_teleop;
 using Access=VehicleMediaRuntimeTestAccess;
 using namespace std::chrono_literals;
 void require_runtime(bool value,const char* message) { if(!value)throw std::runtime_error(message); }
+void verify_vehicle_log_lines() {
+  struct Sink : std::stringbuf {
+    int flushes{};
+    int sync() override { ++flushes; return 0; }
+  } sink;
+  std::ostream out(&sink);
+  const Json offer = {{"event", "vehicle_webrtc_offer_created"}};
+  const Json status = {{"event", "vehicle_media_status"}, {"payload", std::string(4500, 'x')}};
+  constexpr int count = 64;
+  {
+    std::jthread writer([&] { for (int i=0; i<count; ++i) media_internal::vehicle_log_line(status, false, out); });
+    for (int i=0; i<count; ++i) media_internal::vehicle_log_line(offer, true, out);
+  }
+  std::istringstream records(sink.str());
+  int offers = 0, statuses = 0;
+  for (std::string line; std::getline(records, line); ) {
+    const auto event = Json::parse(line);
+    if (event == offer) ++offers;
+    else if (event == status) ++statuses;
+    else throw std::runtime_error("corrupted vehicle log record");
+  }
+  require_runtime(offers == count && statuses == count && sink.flushes == count, "lost record or incorrect diagnostic flush");
+  out << std::unitbuf;
+  media_internal::vehicle_log_line(status, false, out);
+  require_runtime(sink.flushes == count + 1, "runtime relay lost its per-record flush");
+}
 template<class F> void until(F condition,const char* message) {
   const auto end=std::chrono::steady_clock::now()+8s;
   while(!condition()) { require_runtime(std::chrono::steady_clock::now()<end,message);std::this_thread::sleep_for(10ms); }
@@ -243,6 +269,6 @@ void verify_runtime(bool shutdown_during_refresh) {
 }
 int main(int argc,char** argv) {
   gst_init(&argc,&argv);
-  try {verify_runtime(false);verify_runtime(true);return 0;}
+  try {verify_vehicle_log_lines();verify_runtime(false);verify_runtime(true);return 0;}
   catch(const std::exception& error){std::cerr<<"FAIL runtime integration: "<<error.what()<<'\n';return 1;}
 }

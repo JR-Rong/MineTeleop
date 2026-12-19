@@ -1,0 +1,14 @@
+[Unit]
+Description=Mine Teleop Wi-Fi power save lease for @VEHICLE@
+
+[Socket]
+ListenStream=/run/mine-teleop-nx-wifi/@VEHICLE@.sock
+DirectoryMode=0711
+SocketMode=0600
+SocketUser=@ACCOUNT@
+Accept=yes
+MaxConnections=8
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

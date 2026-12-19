@@ -5,17 +5,13 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 
-const layoutJsPath = path.resolve(__dirname, '../web/console_layout.js');
-const assetJsPath = path.resolve(__dirname, '../web/assets/console-layout.js');
-const layoutCssPath = path.resolve(__dirname, '../web/console_layout.css');
-const assetCssPath = path.resolve(__dirname, '../web/assets/console-layout.css');
-
-const layoutJs = fs.readFileSync(layoutJsPath, 'utf8');
-const layoutCss = fs.readFileSync(layoutCssPath, 'utf8');
-
-// 1. Source and built assets must stay byte-identical.
-assert.equal(layoutJs, fs.readFileSync(assetJsPath, 'utf8'), 'assets/console-layout.js is out of sync with console_layout.js');
-assert.equal(layoutCss, fs.readFileSync(assetCssPath, 'utf8'), 'assets/console-layout.css is out of sync with console_layout.css');
+// Test the exact files shipped by every desktop package.
+const asset = name => fs.readFileSync(path.resolve(__dirname, '../web/assets', name), 'utf8');
+const layoutJs = asset('console-layout.js');
+const layoutCss = asset('console-layout.css');
+const page = fs.readFileSync(path.resolve(__dirname, '../web/console_page.html'), 'utf8');
+assert.ok(page.includes('src="/assets/console-layout.js"'));
+assert.ok(page.includes('href="/assets/console-layout.css"'));
 
 // 2. Verify JS syntax parses cleanly.
 new vm.Script(layoutJs);
@@ -40,7 +36,7 @@ assert.ok(layoutCss.includes('top: -24px;'), 'camera label header must sit outsi
 // 5. Extract and verify solveExactLayout across dynamic resolution switches (5:4 -> 16:9 -> 4:3) AND mixed per-camera aspect ratios.
 const fnStart = layoutJs.indexOf('const HEADER_H = 24;');
 const fnEnd = layoutJs.indexOf('function enhanceCameraTile');
-assert.ok(fnStart > 0 && fnEnd > fnStart, 'could not locate solver block in console_layout.js');
+assert.ok(fnStart > 0 && fnEnd > fnStart, 'could not locate solver block in console-layout.js');
 const solverSandbox = {};
 vm.runInNewContext(layoutJs.slice(fnStart, fnEnd) + '\nthis.solveExactLayout = solveExactLayout;', solverSandbox);
 

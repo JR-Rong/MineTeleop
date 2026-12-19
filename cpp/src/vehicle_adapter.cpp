@@ -1,4 +1,5 @@
 #include "core_internal.hpp"
+#include "mine_teleop_chassis_bridge.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -52,166 +53,11 @@ std::string bridge_value_to_gear(int gear) {
   }
 }
 
-struct BridgeTelemetry {
-  double speed_mps;
-  int gear;
-  double steering_feedback;
-  double throttle_feedback;
-  double brake_feedback;
-  int estop;
-  std::uint32_t stop_source;
-  std::uint32_t stop_reason;
-  std::uint64_t stop_sequence;
-};
-
-struct BridgeStopContextV1 {
-  std::uint32_t struct_size;
-  std::uint32_t stop_source;
-  std::uint32_t stop_reason;
-  std::uint32_t reserved;
-};
-
-
-struct BridgeOpenConfigV4 {
-  std::uint32_t struct_size;
-  const char* can_interface;
-  double full_scale_motor_torque_nm;
-  double hard_speed_limit_mps;
-  std::int32_t control_timeout_ms;
-  std::int32_t speed_feedback_timeout_ms;
-  double speed_pid_kp;
-  double speed_pid_ki;
-  double speed_pid_kd;
-  double speed_pid_derivative_filter_tau_ms;
-  std::int32_t speed_pid_max_dt_ms;
-  double hard_overspeed_margin_mps;
-  double max_ordinary_brake_pressure_bar;
-  double motor_torque_rise_rate_nm_per_s;
-};
-
-struct BridgeApplyResultV1 {
-  std::uint32_t struct_size;
-  std::int32_t result_code;
-  std::uint32_t issue_id;
-  std::uint32_t reserved;
-};
-
-
-struct BridgeRuntimeControlConfigV3 {
-  std::uint32_t struct_size;
-  std::uint32_t profile_version;
-  std::uint64_t profile_revision;
-  double target_speed_limit_mps;
-  double max_motor_torque_nm;
-  double max_brake_pressure_bar;
-  double max_steering_request;
-  double speed_pid_kp;
-  double speed_pid_ki;
-  double speed_pid_kd;
-  double speed_pid_derivative_filter_tau_ms;
-  std::int32_t speed_pid_max_dt_ms;
-  std::uint32_t reserved;
-  double motor_torque_rise_rate_nm_per_s;
-  std::int32_t parking_idle_timeout_ms;
-  std::uint32_t parking_reserved;
-};
-
-struct BridgeRuntimeControlResultV1 {
-  std::uint32_t struct_size;
-  std::int32_t result_code;
-  std::uint32_t issue_id;
-  std::uint32_t reserved;
-  std::uint64_t applied_revision;
-};
-
-static_assert(sizeof(BridgeApplyResultV1) == 16U);
-static_assert(sizeof(BridgeRuntimeControlConfigV3) == 104U);
-static_assert(offsetof(BridgeRuntimeControlConfigV3, parking_idle_timeout_ms) == 96U);
-static_assert(sizeof(BridgeRuntimeControlResultV1) == 24U);
-
-constexpr std::uint32_t kBridgeApplyIssueNone = 0U;
-constexpr std::uint32_t kBridgeApplyIssueDriveGearChangeMovingOrStale = 5U;
-
 std::string bridge_apply_issue_code(std::uint32_t issue_id) {
-  return issue_id == kBridgeApplyIssueDriveGearChangeMovingOrStale
+  return issue_id == MINE_TELEOP_CHASSIS_APPLY_ISSUE_DRIVE_GEAR_CHANGE_MOVING_OR_STALE
       ? "vcu_drive_gear_change_moving_or_stale"
       : "vcu_control_apply_rejected";
 }
-
-struct BridgeFeedback {
-  int shake_hand_status;
-  int epb_status[4];
-  int gear_status;
-  int mcu_mode[8];
-  int eps_mode[4];
-  double eps_angle[4];
-  int ehb_mode[8];
-  double vehicle_speed;
-  int vehicle_speed_valid;
-  int driver_gear_request;
-  int driver_gear_request_valid;
-};
-
-struct BridgeHandshakeStatus {
-  int state;
-  int requested;
-  int ready;
-  int disarming;
-  int parking_ready;
-  int driver_gear_request;
-  int driver_gear_request_valid;
-  int handshake_status;
-  int handshake_valid;
-  int epb_status[4];
-  int epb_valid[4];
-  double speed_mps;
-  int speed_valid;
-  int handshake_revoked;
-  int revoked_handshake_status;
-  int vmc_fault_code;
-  int vmc_fault_code_valid;
-  int parking_brake_switch;
-  int parking_brake_switch_valid;
-  int brake_pedal_switch;
-  int brake_pedal_switch_valid;
-};
-
-struct BridgeCanFeedbackV1 {
-  int feedback_fresh;
-  long long max_feedback_age_ms;
-  double speed_mps;
-  int speed_valid;
-  int gear;
-  int gear_valid;
-  int emergency_switch;
-  int driver_gear_request;
-  int driver_gear_request_valid;
-  int handshake_status;
-  int handshake_valid;
-  int epb_status[4];
-  int epb_valid[4];
-  int motor_mode[8];
-  int motor_mode_valid[8];
-  double motor_torque_nm[8];
-  int motor_torque_valid[8];
-  double motor_speed_rpm[8];
-  int motor_speed_valid[8];
-  int steering_mode[4];
-  int steering_valid[4];
-  double steering_angle_deg[4];
-  int brake_mode[8];
-  int brake_valid[8];
-  double brake_pressure_bar[8];
-  int vmc_fault_code;
-  int vmc_fault_code_valid;
-  int parking_brake_switch;
-  int parking_brake_switch_valid;
-  int brake_pedal_switch;
-  int brake_pedal_switch_valid;
-};
-
-static_assert(sizeof(BridgeTelemetry) == 64U);
-static_assert(sizeof(BridgeStopContextV1) == 16U);
 
 std::string bridge_stop_source(
     std::uint32_t source_value,
@@ -343,19 +189,6 @@ Function load_symbol(void* handle, const char* name) {
 #endif
 }
 
-template <typename Function>
-Function load_optional_symbol(void* handle, const char* name) noexcept {
-#if defined(_WIN32)
-  return reinterpret_cast<Function>(
-      GetProcAddress(static_cast<HMODULE>(handle), name));
-#else
-  dlerror();
-  void* symbol = dlsym(handle, name);
-  if (dlerror() != nullptr) return nullptr;
-  return reinterpret_cast<Function>(symbol);
-#endif
-}
-
 void unload_dynamic_library(void* handle) {
   if (handle == nullptr) return;
 #if defined(_WIN32)
@@ -383,15 +216,14 @@ void* open_dynamic_library(const std::filesystem::path& path) {
   return handle;
 }
 
-
 void validate_chassis_bridge_abi_handle(void* handle) {
-  using QueryFn = std::uint32_t (*)();
-  using OpenV4Fn = int (*)(const BridgeOpenConfigV4*);
-  using ApplyFn = int (*)(int, double, double, const double*, int);
-  using ApplyV3Fn = int (*)(int, double, double, const double*, int, int, BridgeApplyResultV1*);
-  using ConfigureRuntimeControlV3Fn = int (*)(const BridgeRuntimeControlConfigV3*, BridgeRuntimeControlResultV1*);
-  using ClearRuntimeControlFn = int (*)(BridgeRuntimeControlResultV1*);
-  using SetStopContextV1Fn = int (*)(const BridgeStopContextV1*);
+  using QueryFn = decltype(&mine_teleop_chassis_abi_version);
+  using OpenV4Fn = decltype(&mine_teleop_chassis_open_v4);
+  using ApplyFn = decltype(&mine_teleop_chassis_apply_state);
+  using ApplyV3Fn = decltype(&mine_teleop_chassis_apply_state_v3);
+  using ConfigureRuntimeControlV3Fn = decltype(&mine_teleop_chassis_configure_runtime_control_v3);
+  using ClearRuntimeControlFn = decltype(&mine_teleop_chassis_clear_runtime_control_v1);
+  using SetStopContextV1Fn = decltype(&mine_teleop_chassis_set_stop_context_v1);
   const auto version = load_symbol<QueryFn>(handle, "mine_teleop_chassis_abi_version")();
   const auto open_v4_size = load_symbol<QueryFn>(handle, "mine_teleop_chassis_open_config_v4_size")();
   const auto runtime_v3_size = load_symbol<QueryFn>(handle, "mine_teleop_chassis_runtime_control_config_v3_size")();
@@ -402,14 +234,14 @@ void validate_chassis_bridge_abi_handle(void* handle) {
   static_cast<void>(load_symbol<ConfigureRuntimeControlV3Fn>(handle, "mine_teleop_chassis_configure_runtime_control_v3"));
   static_cast<void>(load_symbol<ClearRuntimeControlFn>(handle, "mine_teleop_chassis_clear_runtime_control_v1"));
   static_cast<void>(load_symbol<SetStopContextV1Fn>(handle, "mine_teleop_chassis_set_stop_context_v1"));
-  if (version != 6U || open_v4_size != sizeof(BridgeOpenConfigV4) ||
-      runtime_v3_size != sizeof(BridgeRuntimeControlConfigV3) ||
-      stop_context_v1_size != sizeof(BridgeStopContextV1)) {
+  if (version != 6U || open_v4_size != sizeof(MineTeleopChassisOpenConfigV4) ||
+      runtime_v3_size != sizeof(MineTeleopChassisRuntimeControlConfigV3) ||
+      stop_context_v1_size != sizeof(MineTeleopChassisStopContextV1)) {
     throw std::runtime_error(
         "chassis bridge ABI mismatch: expected version 6, open_v4 size " +
-        std::to_string(sizeof(BridgeOpenConfigV4)) + ", runtime_v3 size " +
-        std::to_string(sizeof(BridgeRuntimeControlConfigV3)) + ", stop_context_v1 size " +
-        std::to_string(sizeof(BridgeStopContextV1)) + "; got version " +
+        std::to_string(sizeof(MineTeleopChassisOpenConfigV4)) + ", runtime_v3 size " +
+        std::to_string(sizeof(MineTeleopChassisRuntimeControlConfigV3)) + ", stop_context_v1 size " +
+        std::to_string(sizeof(MineTeleopChassisStopContextV1)) + "; got version " +
         std::to_string(version) + ", open_v4 size " + std::to_string(open_v4_size) +
         ", runtime_v3 size " + std::to_string(runtime_v3_size) +
         ", stop_context_v1 size " + std::to_string(stop_context_v1_size));
@@ -964,8 +796,8 @@ void DynamicLibraryVehicleAdapter::open() {
 #if defined(__linux__)
     prepare_socketcan(can_interface_, can_bitrate_, can_tx_queue_length_);
 #endif
-    const BridgeOpenConfigV4 config{
-        sizeof(BridgeOpenConfigV4),
+    const MineTeleopChassisOpenConfigV4 config{
+        sizeof(MineTeleopChassisOpenConfigV4),
         can_interface_.c_str(),
         full_scale_motor_torque_nm_,
         max_speed_mps_,
@@ -1005,9 +837,9 @@ std::uint64_t DynamicLibraryVehicleAdapter::configure_runtime_control_profile(
       profile.max_brake_pressure_bar > max_ordinary_brake_pressure_bar_ + 1e-9) {
     throw std::invalid_argument("runtime control profile exceeds vehicle limits");
   }
-  const BridgeRuntimeControlConfigV3 config{
-      sizeof(BridgeRuntimeControlConfigV3),
-      4U, // The chassis V3 ABI remains V4; frame tolerance is owned by the service.
+  const MineTeleopChassisRuntimeControlConfigV3 config{
+      sizeof(MineTeleopChassisRuntimeControlConfigV3),
+      MINE_TELEOP_CHASSIS_SESSION_CONTROL_PROFILE_VERSION,
       profile_revision,
       profile.target_speed_kph / 3.6,
       profile.max_motor_torque_nm,
@@ -1022,9 +854,9 @@ std::uint64_t DynamicLibraryVehicleAdapter::configure_runtime_control_profile(
       profile.motor_torque_rise_rate_nm_per_s,
       profile.parking_idle_timeout_ms,
       0U};
-  BridgeRuntimeControlResultV1 result{};
+  MineTeleopChassisRuntimeControlResultV1 result{};
   const int result_code = configure_runtime_control_v3_fn_(&config, &result);
-  if (result.struct_size != sizeof(BridgeRuntimeControlResultV1) ||
+  if (result.struct_size != sizeof(MineTeleopChassisRuntimeControlResultV1) ||
       result.result_code != result_code || result.reserved != 0U ||
       (result_code == 0 &&
        (result.issue_id != 0U || result.applied_revision != profile_revision))) {
@@ -1045,9 +877,9 @@ std::uint64_t DynamicLibraryVehicleAdapter::configure_runtime_control_profile(
 
 void DynamicLibraryVehicleAdapter::clear_runtime_control_profile() {
   if (!opened_) throw std::runtime_error("dynamic vehicle adapter is not open");
-  BridgeRuntimeControlResultV1 result{};
+  MineTeleopChassisRuntimeControlResultV1 result{};
   const int result_code = clear_runtime_control_fn_(&result);
-  if (result.struct_size != sizeof(BridgeRuntimeControlResultV1) ||
+  if (result.struct_size != sizeof(MineTeleopChassisRuntimeControlResultV1) ||
       result.result_code != result_code || result.reserved != 0U ||
       (result_code == 0 &&
        (result.issue_id != 0U || result.applied_revision != 0U))) {
@@ -1080,7 +912,7 @@ void DynamicLibraryVehicleAdapter::apply_control(const ControlCommand& command) 
       session_brake_pressure_limit_bar_,
       max_ordinary_brake_pressure_bar_);
   const double steering[4]{command.steering, command.steering, command.steering, command.steering};
-  BridgeApplyResultV1 apply_result{};
+  MineTeleopChassisApplyResultV1 apply_result{};
   const int result = apply_v3_fn_(
       gear_to_bridge_value(command.gear),
       velocity,
@@ -1089,9 +921,9 @@ void DynamicLibraryVehicleAdapter::apply_control(const ControlCommand& command) 
       4,
       command.operator_active && !command.estop ? 1 : 0,
       &apply_result);
-  if (apply_result.struct_size != sizeof(BridgeApplyResultV1) ||
+  if (apply_result.struct_size != sizeof(MineTeleopChassisApplyResultV1) ||
       apply_result.result_code != result || apply_result.reserved != 0U ||
-      (result == 0 && apply_result.issue_id != kBridgeApplyIssueNone)) {
+      (result == 0 && apply_result.issue_id != MINE_TELEOP_CHASSIS_APPLY_ISSUE_NONE)) {
     last_error_ = "mine_teleop_chassis_apply_state_v3 returned an invalid result structure";
     throw std::runtime_error(last_error_);
   }
@@ -1111,8 +943,8 @@ void DynamicLibraryVehicleAdapter::apply_safe_stop(
     VehicleStopContext context) {
   if (!opened_) throw std::runtime_error("dynamic vehicle adapter is not open");
   if (output.estop || output.full_emergency_brake) {
-    const BridgeStopContextV1 raw_context{
-        sizeof(BridgeStopContextV1),
+    const MineTeleopChassisStopContextV1 raw_context{
+        sizeof(MineTeleopChassisStopContextV1),
         static_cast<std::uint32_t>(context.source),
         static_cast<std::uint32_t>(context.reason),
         0U};
@@ -1131,7 +963,7 @@ void DynamicLibraryVehicleAdapter::apply_safe_stop(
 
 bool DynamicLibraryVehicleAdapter::poll_feedback() {
   if (!opened_) throw std::runtime_error("dynamic vehicle adapter is not open");
-  BridgeFeedback feedback{};
+  MineTeleopChassisFeedback feedback{};
   const int result = poll_feedback_fn_(&feedback);
   if (result == 1) return false;
   check_result(result, "mine_teleop_chassis_poll_feedback");
@@ -1165,7 +997,7 @@ VcuHandshakeStatus DynamicLibraryVehicleAdapter::vcu_handshake_status() const {
     status.state = "closed";
     return status;
   }
-  BridgeHandshakeStatus raw{};
+  MineTeleopChassisHandshakeStatus raw{};
   const int result = read_handshake_fn_(&raw);
   if (result != 0) {
     throw std::runtime_error(
@@ -1201,7 +1033,7 @@ VcuHandshakeStatus DynamicLibraryVehicleAdapter::vcu_handshake_status() const {
 }
 
 VehicleTelemetry DynamicLibraryVehicleAdapter::read_telemetry() {
-  BridgeTelemetry telemetry{};
+  MineTeleopChassisTelemetry telemetry{};
   check_result(read_fn_(&telemetry), "mine_teleop_chassis_read_telemetry");
   VehicleTelemetry result;
   result.speed_mps = telemetry.speed_mps;
@@ -1216,7 +1048,7 @@ VehicleTelemetry DynamicLibraryVehicleAdapter::read_telemetry() {
   result.stop_reason = bridge_stop_reason(telemetry.stop_reason);
   result.stop_sequence = telemetry.stop_sequence;
 
-  BridgeCanFeedbackV1 raw{};
+  MineTeleopChassisCanFeedbackV1 raw{};
   check_result(
       read_can_feedback_v1_fn_(&raw),
       "mine_teleop_chassis_read_can_feedback_v1");

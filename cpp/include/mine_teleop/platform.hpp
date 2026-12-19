@@ -18,12 +18,21 @@ struct WifiStreamingStatus {
   std::uint32_t error_code{0};
 };
 
+template <class Json>
+void to_json(Json& out, const WifiStreamingStatus& status) {
+  out = {{"api_available", status.api_available},
+         {"connected_interfaces", status.connected_interfaces},
+         {"enabled_interfaces", status.enabled_interfaces},
+         {"background_scan_disabled_interfaces", status.background_scan_disabled_interfaces},
+         {"error_code", status.error_code}};
+}
+
 // A Windows WLAN client request, released when the owning client exits. This
 // does not persist adapter settings; other platforms and unavailable APIs are
 // best-effort no-ops and never affect control readiness or safety deadlines.
 class ScopedWifiStreaming {
  public:
-  ScopedWifiStreaming() noexcept;
+  explicit ScopedWifiStreaming(bool include_disconnected = false) noexcept;
   ~ScopedWifiStreaming();
   ScopedWifiStreaming(const ScopedWifiStreaming&) = delete;
   ScopedWifiStreaming& operator=(const ScopedWifiStreaming&) = delete;

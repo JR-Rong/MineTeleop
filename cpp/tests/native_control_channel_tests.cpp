@@ -107,7 +107,8 @@ int main(int argc, char** argv) {
     Peer a, b;
     std::cerr << "DataChannel loopback: peers initialized\n" << std::flush;
 #if GST_CHECK_VERSION(1, 22, 0)
-    NativeControlChannel courier(b.rtc, {"fixture", 1, "attempt"});
+    auto wakeup = std::make_shared<mine_teleop::detail::ControlCourierWakeup>();
+    NativeControlChannel courier(b.rtc, {"fixture", 1, "attempt"}, wakeup);
     require(!courier.ready() && !courier.direct_udp() && !courier.send("before-open"), "unopened channel accepted send");
     std::cerr << "DataChannel loopback: courier ready for negotiation\n" << std::flush;
     a.start(true);
@@ -132,6 +133,7 @@ int main(int argc, char** argv) {
                 << " request_sent=" << sent << " request_received=" << delivered
                 << " response_queued=" << responded << " response_received=" << a.received << '\n';
     require(delivered && a.received, "bidirectional DataChannel delivery failed");
+    require(wakeup->wait_for(1s) && !wakeup->wait_for(0ms), "receipt wake was lost or replayed");
 #if GST_CHECK_VERSION(1, 22, 0)
     const auto send_stats = courier.send_stats();
     require(send_stats.queued >= 1 && send_stats.unavailable >= 1 &&

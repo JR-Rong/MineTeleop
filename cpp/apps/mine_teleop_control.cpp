@@ -245,12 +245,7 @@ int run(const Arguments& arguments, const char* executable) {
                    {"sent_at_utc_ms", mine_teleop::now_ms()},
                    {"runtime", "cpp"},
                    {"platform", mine_teleop::platform_name()},
-                   {"wifi_streaming_mode", {
-                       {"api_available", wifi_streaming.status().api_available},
-                       {"connected_interfaces", wifi_streaming.status().connected_interfaces},
-                       {"enabled_interfaces", wifi_streaming.status().enabled_interfaces},
-                       {"background_scan_disabled_interfaces", wifi_streaming.status().background_scan_disabled_interfaces},
-                       {"error_code", wifi_streaming.status().error_code}}},
+                   {"wifi_streaming_mode", wifi_streaming.status()},
                    {"host", host},
                    {"port", server.port()},
                    {"url", url},

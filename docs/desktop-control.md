@@ -37,6 +37,22 @@ open -R dist/MineTeleop.app
 
 ---
 
+### 可选的 NX 无线节能联动
+
+在指定 NX 上安装本机服务后，驾驶员登录并连接这台车，车端会暂时关闭该无线网卡的 Wi-Fi 节能。仅打开客户端、仅登录、连接其他车辆或车端已禁用控制时不触发。触发条件是该车收到已授权且未过期的控制会话。以相同协议申请控制令牌的客户端也会触发，包括以只看模式运行的旧版查看器。整机功耗模式、控制安全门限和无线连接配置保持原样。
+
+先将包含该功能的车端程序装到 NX。以下命令使用本仓库双摄台架的车辆 ID、无线接口和车端进程账号。其他设备请先替换这三个参数。
+
+```sh
+sudo ./deployments/nx-wifi/install.sh test_bench_orin_nx wlP1p1s0 nvidia
+systemctl is-active mine-teleop-nx-wifi.socket
+iw dev wlP1p1s0 get power_save
+```
+
+安装依赖 systemd、Bash、iw、flock 和 GNU coreutils。服务通过权限为 0600 的本机 Unix 套接字接收固定心跳。只有配置的车端账号与管理员可访问。Windows 无需保存 NX 凭据。车端程序无需管理员权限。缺少服务或系统不支持节能切换时，驾驶流程仍按原有安全逻辑运行。管理员可用 `journalctl -u 'mine-teleop-nx-wifi@*'` 排查失败。
+
+连接前、驾驶会话建立后和注销后各执行一次上面的 `iw` 命令。原值为 on 时应依次读到 on、off、on。原值为 off 时始终保持 off。车端发现会话结束、令牌过期或车端进程退出时，会关闭套接字。若车端进程卡住，服务在最后一次本机心跳后约 35 秒恢复原值。这个超时从本机心跳中断算起。若仅控制数据链路中断但会话和令牌仍有效，车端可能继续发送心跳。停用联动可运行 `sudo systemctl disable --now mine-teleop-nx-wifi.socket` 并复查网卡状态。若服务被强制杀死或驱动拒绝恢复，请人工核实原状态。
+
 ## 一、macOS 命令行构建与实机测试步骤
 
 ### 1. 准备 GStreamer 开发与运行依赖（>= 1.22，推荐 1.28+）

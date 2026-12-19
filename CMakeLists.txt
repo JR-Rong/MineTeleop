@@ -180,6 +180,7 @@ target_include_directories(mine_teleop_runtime
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/cpp/include>
     $<INSTALL_INTERFACE:include>
   PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/deployments/chassis-control-bridge
     ${CMAKE_CURRENT_BINARY_DIR}/generated
 )
 target_link_libraries(mine_teleop_runtime
@@ -1006,6 +1007,10 @@ if(MINE_TELEOP_BUILD_TESTS)
   mine_teleop_enable_warnings(mine-teleop-media-freshness-tests)
   add_test(NAME mine-teleop-media-freshness-tests COMMAND mine-teleop-media-freshness-tests)
   if(MINE_TELEOP_BUILD_VEHICLE_RUNTIME)
+    add_executable(mine-teleop-nx-wifi-lease-tests cpp/tests/nx_wifi_lease_tests.cpp)
+    mine_teleop_enable_warnings(mine-teleop-nx-wifi-lease-tests)
+    add_test(NAME mine-teleop-nx-wifi-lease-tests COMMAND mine-teleop-nx-wifi-lease-tests)
+    set_tests_properties(mine-teleop-nx-wifi-lease-tests PROPERTIES TIMEOUT 10)
     add_executable(mine-teleop-gstreamer-cold-start-tests cpp/tests/gstreamer_cold_start_tests.cpp)
     target_link_libraries(mine-teleop-gstreamer-cold-start-tests PRIVATE mine_teleop_vehicle_runtime)
     mine_teleop_enable_warnings(mine-teleop-gstreamer-cold-start-tests)

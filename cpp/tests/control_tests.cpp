@@ -35,6 +35,12 @@
 #include <utility>
 #include <vector>
 
+namespace mine_teleop {
+struct HttpServerTestAccess {
+  static void serve(const SimpleHttpServer& server, int fd) { server.serve_client(fd); }
+};
+}  // namespace mine_teleop
+
 namespace {
 
 void expect(bool condition, std::string_view message) {
@@ -378,6 +384,66 @@ void test_loopback_http_server_and_port_conflict() {
   }
   first.stop();
   expect(conflict_reported, "occupied control port did not produce a clear bind error");
+}
+
+void test_desktop_snapshot_during_response() {
+  using mine_teleop::HttpConnectionPolicy;
+  constexpr auto desktop = HttpConnectionPolicy::BoundedNativeDesktop;
+  expect_throws([&] {
+    mine_teleop::SimpleHttpServer server("127.0.0.1", 0, [](const auto&) { return mine_teleop::ServerResponse{}; },
+        1024, [](auto, const auto&) { return false; }, desktop);
+  }, "desktop snapshot policy accepted a websocket handler");
+  enum class Arrival { BeforeParse, DuringHandler, DuringSend };
+  const std::string snapshot = "GET /api/desktop/native-state?since_seq=42 HTTP/1.1\r\nHost: localhost\r\n";
+  const auto check = [&](HttpConnectionPolicy policy, const std::string& next, bool allowed,
+                         Arrival arrival = Arrival::DuringSend) {
+    int fds[2], capacity = 4096, calls = 0;
+    mine_teleop::SimpleHttpServer server("127.0.0.1", 0, [&](const auto&) {
+      if (++calls == 1 && arrival == Arrival::DuringHandler) raw_send_all(fds[1], next);
+      return mine_teleop::ServerResponse::text(200, calls == 1 ? std::string(256 * 1024, 'x') : "snapshot");
+    }, 1024, {}, policy);
+    // A full send buffer holds the first response after its keep-alive decision.
+    // socketpair delivers the next request before the client drains that response.
+    expect(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0, "socketpair failed");
+    const timeval timeout{3, 0};
+    expect(::setsockopt(fds[0], SOL_SOCKET, SO_SNDBUF, &capacity, sizeof(capacity)) == 0 &&
+           ::setsockopt(fds[0], SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) == 0 &&
+           ::setsockopt(fds[1], SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0, "socketpair limits failed");
+    const std::string first = "GET /time HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    raw_send_all(fds[1], arrival == Arrival::BeforeParse ? first + next : first);
+    std::jthread worker([&] { mine_teleop::HttpServerTestAccess::serve(server, fds[0]); ::close(fds[0]); });
+    std::string reply = raw_receive_exact(fds[1], 1);
+    if (arrival == Arrival::DuringSend) raw_send_all(fds[1], next);
+    char chunk[16384];
+    while (true) {
+      const auto count = ::recv(fds[1], chunk, sizeof(chunk), 0);
+      if (count <= 0) break;
+      reply.append(chunk, count);
+    }
+    ::close(fds[1]);
+    worker.join();
+    expect((reply.find("Connection: keep-alive") != std::string::npos) == (arrival == Arrival::DuringSend),
+           "unexpected first response reuse policy");
+    if (allowed) expect(reply.find("Connection: close") != std::string::npos, "snapshot was not the final response");
+    expect(calls == (allowed ? 2 : 1) && reply.ends_with("snapshot") == allowed &&
+               (reply.find("HTTP/1.1 ", 1) != std::string::npos) == allowed,
+           allowed ? "desktop state lost during response" : "unexpected dispatch during response");
+  };
+  const auto get = snapshot + "Connection: keep-alive\r\n\r\n";
+  check(desktop, get, true);
+  check(desktop, get, false, Arrival::BeforeParse);
+  check(desktop, get, false, Arrival::DuringHandler);
+  check(HttpConnectionPolicy::BoundedKeepAlive, get, false);
+  check(HttpConnectionPolicy::BoundedTimeProbes, get, false);
+  check(desktop, get + get, false);
+  check(desktop, snapshot + "Content-Length: 1\r\n\r\nx", false);
+  check(desktop, snapshot + "Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n", false);
+  check(desktop, snapshot + "Upgrade: websocket\r\n\r\n", false);
+  check(desktop, snapshot + "Connection: Upgrade\r\n\r\n", false);
+  check(desktop, "GET /api/status HTTP/1.1\r\n\r\n", false);
+  for (const auto* path : {"/api/desktop/native-state", "/api/control-intent", "/api/login",
+                           "/api/connect", "/api/disconnect", "/api/end-session"})
+    check(desktop, std::string("POST ") + path + " HTTP/1.1\r\n\r\n", false);
 }
 
 void test_bounded_persistent_http_framing() {
@@ -3168,6 +3234,7 @@ void test_vehicle_control_command_trace_is_bounded_async_and_timed() {
           producer.find("enqueue_control_trace(std::move(record))") != std::string::npos &&
           producer.find("bounded_control_trace_text") != std::string::npos &&
           producer.find("std::cout") == std::string::npos &&
+          producer.find("vehicle_log_line(") == std::string::npos &&
           producer.find("write_control_trace_batch_line") == std::string::npos &&
           producer.find("control_token") == std::string::npos,
       "control callback trace producer can write output, leak a token, or throw");
@@ -3198,6 +3265,9 @@ void test_vehicle_control_command_trace_is_bounded_async_and_timed() {
           worker.find("\"dropped_total\"") != std::string::npos &&
           worker.find("\"final\"") != std::string::npos,
       "trace worker does not batch by time/size or expose loss accounting");
+  expect(
+      source.find("std::cout <<") == std::string::npos,
+      "vehicle output can interleave a JSON record and its newline with another thread");
   expect(
       trace_output.find("kControlTraceBatchLineMaxBytes") != std::string::npos &&
           trace_output.find("std::osyncstream output(std::cout)") != std::string::npos &&
@@ -8666,6 +8736,7 @@ void test_source_aware_api_and_websocket_rate_limit() {
 int main(int argc, char** argv) {
   if (argc == 2 && std::string_view(argv[1]) == "--http-framing-only") {
     try {
+      test_desktop_snapshot_during_response();
       test_bounded_persistent_http_framing();
       test_time_probe_persistence_isolated_from_input_and_websocket();
       return 0;
@@ -8689,6 +8760,7 @@ int main(int argc, char** argv) {
   std::vector<std::pair<std::string, std::function<void()>>> tests{
       {"shared_control_protocol_vector", test_shared_control_protocol_vector},
       {"loopback_http_server_and_port_conflict", test_loopback_http_server_and_port_conflict},
+      {"desktop_snapshot_during_response", test_desktop_snapshot_during_response},
       {"bounded_persistent_http_framing", test_bounded_persistent_http_framing},
       {"time_probe_persistence_isolated_from_input_and_websocket", test_time_probe_persistence_isolated_from_input_and_websocket},
       {"signaling_time_sync_applies_backward_utc_correction",

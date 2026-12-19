@@ -11,7 +11,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: build-release-${{ github.event.pull_request.number || github.ref }}
+  # A PR description edit must not cancel the in-flight build for this commit.
+  group: build-release-${{ github.event.pull_request.number || github.ref }}${{ github.event.action == 'edited' && !github.event.changes.title && !github.event.changes.base && '-description' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
@@ -20,6 +21,7 @@ defaults:
 
 jobs:
   version:
+    if: github.event.action != 'edited' || github.event.changes.title != null || github.event.changes.base != null
     name: Plan A.B.C version
     runs-on: ubuntu-22.04
     timeout-minutes: 15
@@ -252,6 +254,25 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
+
+  macos-native-desktop:
+    needs: version
+    name: macOS arm64 native desktop
+    if: github.event_name == 'pull_request'
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Build, sign and smoke-test the standalone native app
+        env:
+          MINE_TELEOP_BUILD_JOBS: '3'
+        run: |
+          sudo xcode-select -s /Applications/Xcode_26.3.app/Contents/Developer
+          brew install pkgconf gstreamer libnice-gstreamer
+          scripts/build/build_macos_desktop_app.sh "$RUNNER_TEMP/native-desktop"
 
   build-cloud:
     needs: version
