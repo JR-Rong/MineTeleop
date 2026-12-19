@@ -1,4 +1,5 @@
 #include "vehicle_media_internal.hpp"
+#include "nx_wifi_lease.hpp"
 
 namespace mine_teleop {
 using namespace media_internal;
@@ -1512,6 +1513,13 @@ Json VehicleMediaRuntime::Impl::run(int frame_count, int duration_ms, int captur
       std::this_thread::sleep_for(
           std::chrono::milliseconds(config.runtime.teleop_poll_interval_ms));
     }
+    // discover_session has verified the vehicle, driver and session. The
+    // per-vehicle socket exists only on explicitly provisioned NX devices.
+    detail::NxWifiLease wifi(config.vehicle_id);
+    const auto update_wifi = [&] {
+      wifi.update(config.runtime.control_enabled && signaling.control_lease_expiry() > signaling.now_ms(), steady_now_ms());
+    };
+    update_wifi();
     control_transport_fence.reset(config.vehicle_id, signaling.driver_id(), signaling.session_id(), signaling.control_token());
     emergency_stop_receiver.reset(config.vehicle_id, signaling.driver_id(), signaling.session_id(), signaling.control_token());
     feedback_transport_fence.reset(); latest_feedback_status.clear(); pending_control_status.clear();
@@ -1614,6 +1622,7 @@ Json VehicleMediaRuntime::Impl::run(int frame_count, int duration_ms, int captur
         try {
           flush_outgoing_signals();
           process_signaling();
+          update_wifi();
         } catch (const std::exception& error) {
           bool preserve_direct = false;
           if (detail::transient_cloud_failure(error)) {

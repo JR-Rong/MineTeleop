@@ -1,0 +1,19 @@
+[Unit]
+Description=Mine Teleop Wi-Fi power save lease
+PartOf=mine-teleop-nx-wifi.socket
+
+[Service]
+ExecStart=/bin/bash -p @HELPER@
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+User=root
+CapabilityBoundingSet=CAP_NET_ADMIN
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+KillMode=mixed
+TimeoutStopSec=15s
+SuccessExitStatus=129 130 143
