@@ -2194,6 +2194,7 @@ DesktopClientHost::DesktopClientHost(
     DesktopClientOptions options,
     VideoLayoutCallback layout_callback)
     : options_(std::move(options)),
+      wifi_streaming_(!options_.smoke_test),
       native_manager_(std::make_unique<NativeSessionManager>()),
       layout_callback_(std::move(layout_callback)) {
   if (options_.executable_path.empty()) {
@@ -2318,6 +2319,7 @@ Json DesktopClientHost::capabilities_json() const {
   return Json{
       {"desktop_native_shell", true},
       {"platform", platform_name()},
+      {"wifi_streaming_mode", wifi_streaming_.status()},
       {"video_backend", std::string(to_string(effective_video_backend_))},
       {"requested_video_backend", std::string(to_string(options_.video_backend))},
       {"native_receiver_compiled", options_.native_receiver_compiled},

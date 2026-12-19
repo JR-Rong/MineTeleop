@@ -39,7 +39,7 @@ struct ScopedWifiStreaming::Impl {
 #endif
 };
 
-ScopedWifiStreaming::ScopedWifiStreaming() noexcept {
+ScopedWifiStreaming::ScopedWifiStreaming([[maybe_unused]] bool include_disconnected) noexcept {
 #if defined(_WIN32)
   try {
     impl_ = std::make_unique<Impl>();
@@ -77,11 +77,15 @@ ScopedWifiStreaming::ScopedWifiStreaming() noexcept {
   }
   for (DWORD index = 0; index < interfaces->dwNumberOfItems; ++index) {
     const auto& adapter = interfaces->InterfaceInfo[index];
-    if (adapter.isState != wlan_interface_state_connected) continue;
-    ++status_.connected_interfaces;
+    const bool connected = adapter.isState == wlan_interface_state_connected;
+    if (!connected && !include_disconnected) continue;
     BOOL enabled = TRUE;
     const DWORD result = set_interface(impl_->client, &adapter.InterfaceGuid,
         wlan_intf_opcode_media_streaming_mode, sizeof(enabled), &enabled, nullptr);
+    // The interactive desktop also hints idle adapters. Only connected
+    // adapters participate in the status counts and scan request.
+    if (!connected) continue;
+    ++status_.connected_interfaces;
     if (result == ERROR_SUCCESS) ++status_.enabled_interfaces;
     else if (status_.error_code == ERROR_SUCCESS) status_.error_code = result;
     // The streaming hint need not disable background scans on a given driver.
