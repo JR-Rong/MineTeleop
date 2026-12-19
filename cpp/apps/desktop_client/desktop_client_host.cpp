@@ -2257,7 +2257,8 @@ DesktopClientHost::DesktopClientHost(
       [this](const HttpRequest& request) { return handle_http(request); },
       8 * 1024 * 1024,
       SimpleHttpServer::WebSocketHandler{},
-      HttpConnectionPolicy::BoundedKeepAlive);
+      effective_video_backend_ == DesktopVideoBackend::NativeSublayer && options_.native_receiver_compiled
+          ? HttpConnectionPolicy::BoundedNativeDesktop : HttpConnectionPolicy::BoundedKeepAlive);
 }
 
 DesktopClientHost::~DesktopClientHost() {

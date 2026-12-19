@@ -63,7 +63,7 @@ struct ServerResponse {
   static ServerResponse text(int status, std::string body, std::string content_type = "text/plain; charset=utf-8");
 };
 
-enum class HttpConnectionPolicy { Close, BoundedKeepAlive, BoundedTimeProbes };
+enum class HttpConnectionPolicy { Close, BoundedKeepAlive, BoundedTimeProbes, BoundedNativeDesktop };
 
 class SimpleHttpServer {
  public:
@@ -88,6 +88,7 @@ class SimpleHttpServer {
   [[nodiscard]] std::uint16_t port() const { return bound_port_; }
 
  private:
+  friend struct HttpServerTestAccess;
   void open_listener();
   void serve_client(SocketHandle client_fd) const;
 
