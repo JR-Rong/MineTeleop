@@ -2215,18 +2215,56 @@ test('shipped signaling failure releases only its snapshotted scope after closin
   assert.equal(release.body.expected_control_session_generation,7);assert.equal(release.body.expected_ui_control_epoch,3);
 });
 
-test('shipped connect setup failure scopes cleanup to its returned session before clearing local metadata',async()=>{
+function connectPageFixture(){
   const fixture=logoutPageFixture();Object.assign(fixture.context,{nativeControlSessionId:'',nativeControlSessionGeneration:0,nativeControlUiEpoch:0,
-    polling:false,vehicleSelect:{value:'vehicle'},signalingGeneration:1,controlTraceScope:{},lastNativeIntentSnapshot:'',
+    polling:false,vehicleSelect:{value:'vehicle',replaceChildren(){},appendChild(){}},signalingGeneration:1,controlTraceScope:{},lastNativeIntentSnapshot:'',
     nativeControlTakeoverPending:false,nativeControlPageRetired:false,flushControlTrace(){},setControlTraceScope(){}});
   Object.assign(fixture.runtime,{connected:false,session_id:''});Object.assign(fixture.context.latestRuntimeStatus,{connected:false,session_id:''});
+  Object.assign(fixture.context,{vehicleRefreshTask:null,authExpiry:{},document:{createElement:()=>({}),querySelector:()=>({focus(){}})},
+    advertisedCodecs:()=>['h264'],pollSignaling(){}});
+  for(const [begin,end] of [['function renderVehicles(', 'function sendVcuHandshakeCommand('],['async function connect(', 'function pageReleaseScope(']]){
+    const i=controlPageSource.indexOf(begin),j=controlPageSource.indexOf(end,i);assert(i>=0&&j>i);
+    vm.runInContext(controlPageSource.slice(i,j),fixture.context);
+  }
+  return fixture;
+}
+
+test('shipped connect waits for a single catalog refresh and drops superseded or unsafe clicks',async()=>{
+  const host=fs.readFileSync(path.join(__dirname,'../apps/desktop_client/desktop_client_host.cpp'),'utf8');
+  for(const scenario of ['ready','native','logout','restart','unavailable','offline','stale','changed','failure','expired']){
+    const {context:c,runtime,calls}=connectPageFixture();
+    if(scenario==='native'){
+      const start=host.indexOf("if (typeof refreshVehicles === 'function')"),end=host.indexOf("if (typeof controlTransportActor",start);
+      assert(start>=0&&end>start);c.nativeTransportView={negotiated:false};vm.runInContext(host.slice(start,end),c);
+    }
+    let finish,fail,reads=0;
+    const refresh=new Promise((resolve,reject)=>{finish=resolve;fail=reject});
+    c.get=async path=>{if(path!=='/api/vehicles')return runtime;reads++;return refresh};
+    c.post=async(path,body)=>{calls.push({post:path,body});return {session_id:'granted',control_session_generation:8,ui_control_epoch:0}};
+    const pending=[c.refreshVehicles(),c.refreshVehicles(),c.connect(),c.connect()];
+    assert.equal(reads,1,scenario);assert.equal(calls.some(item=>item.post==='/api/connect'),false,scenario);
+    if(scenario==='logout'){await c.logout();assert.equal(c.authenticated,false);c.authenticated=true} // a new login cannot inherit the click
+    if(scenario==='failure'||scenario==='expired')fail(Object.assign(Error('catalog failed'),{status:scenario==='expired'?401:500}));
+    else finish({vehicles:[{vehicle_id:scenario==='changed'?'other':'vehicle',controllable:scenario!=='offline'}],stale:scenario==='stale',
+      signaling_restart_recovered:scenario==='restart',signaling_available:scenario!=='unavailable'});
+    await Promise.all(pending);
+    const requests=calls.filter(item=>item.post==='/api/connect');
+    assert.equal(requests.length,['ready','native'].includes(scenario)?1:0,scenario);
+    assert.equal(c.vehicleRefreshTask,null);assert.equal(c.connecting,false);
+    if(requests.length){assert.equal(requests[0].body.vehicle_id,'vehicle');assert.equal(c.nativeControlSessionId,'granted')}
+    if(scenario==='expired')assert.equal(c.authenticated,false);
+    if(scenario==='native'){c.nativeTransportView.negotiated=true;await c.refreshVehicles();assert.equal(reads,1)}
+  }
+});
+
+test('shipped connect setup failure scopes cleanup to its returned session before clearing local metadata',async()=>{
+  const fixture=connectPageFixture();
   const connected={driver_id:'driver',vehicle_id:'vehicle',session_id:'new-session',control_session_generation:8,ui_control_epoch:0,connect_cancellation_generation:10};
   fixture.context.post=async(path,body)=>{
     fixture.calls.push({post:path,body});if(path==='/api/connect')return connected;
     if(path==='/api/webrtc/ice-servers')throw Error('media setup failed');return {};
   };
-  const declaration=controlPageSource.split('\n').find(line=>line.startsWith('async function connect('));assert(declaration);
-  vm.runInContext(declaration,fixture.context);await assert.rejects(fixture.context.connect(),/media setup failed/);
+  await assert.rejects(fixture.context.connect(),/media setup failed/);
   const release=fixture.calls.find(call=>call.post==='/api/end-session');assert(release);
   assert.equal(release.body.expected_session_id,'new-session');assert.equal(release.body.expected_control_session_generation,8);
   assert.equal(release.body.expected_ui_control_epoch,0);assert.equal(release.body.expected_connect_cancellation_generation,10);
